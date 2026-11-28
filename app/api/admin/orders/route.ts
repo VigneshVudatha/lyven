@@ -15,12 +15,31 @@ import {
   sendOrderCancellationNotification,
 } from '@/lib/email/notifications';
 import type { DashboardStats, FulfilmentStatus, PaymentStatus } from '@/types';
+import {
+  extractClientIp,
+  checkRateLimit,
+  createRateLimitErrorResponse,
+} from '@/lib/security/rate-limit';
+
+async function checkAdminApiRateLimit(req: NextRequest): Promise<Response | null> {
+  const result = await checkRateLimit({
+    endpoint: 'admin_api',
+    identifier: extractClientIp(req),
+    limit: 120,
+    window: '1 m',
+    windowMs: 60 * 1000,
+    failureMode: 'fail-open',
+  });
+  return result.allowed ? null : createRateLimitErrorResponse(result);
+}
 
 export async function GET(req: NextRequest) {
   const isAuthed = await isAuthenticatedAdmin(req);
   if (!isAuthed) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
+  const rateLimitResp = await checkAdminApiRateLimit(req);
+  if (rateLimitResp) return rateLimitResp;
 
   const allOrders = await getAllOrders();
 
@@ -60,6 +79,8 @@ export async function PATCH(req: NextRequest) {
   if (!isAuthed) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
+  const rateLimitResp = await checkAdminApiRateLimit(req);
+  if (rateLimitResp) return rateLimitResp;
 
   try {
     const body = await req.json();
@@ -139,6 +160,8 @@ export async function DELETE(req: NextRequest) {
   if (!isAuthed) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
+  const rateLimitResp = await checkAdminApiRateLimit(req);
+  if (rateLimitResp) return rateLimitResp;
 
   try {
     const { searchParams } = new URL(req.url);
@@ -176,6 +199,7 @@ export async function DELETE(req: NextRequest) {
       permanentlyDeleted: result.permanentlyDeleted,
     });
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err?.message || 'Delete operation failed' }, { status: 500 });
+    console.error('[Admin Orders DELETE] Unexpected error:', err?.message || err);
+    return NextResponse.json({ success: false, error: 'Delete operation failed' }, { status: 500 });
   }
 }

@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { isAuthenticatedAdmin } from '@/lib/admin/auth';
 import {
+  extractClientIp,
+  checkRateLimit,
+  createRateLimitErrorResponse,
+} from '@/lib/security/rate-limit';
+import {
   getAllProductsAdmin,
   getProductById,
   createProduct,
@@ -11,11 +16,31 @@ import {
   getVariantsForProduct,
 } from '@/lib/db/repository';
 
+async function checkAdminProductsRateLimit(req: NextRequest): Promise<Response | null> {
+  const clientIp = extractClientIp(req);
+  const result = await checkRateLimit({
+    endpoint: 'admin_api',
+    identifier: clientIp,
+    limit: 120,
+    window: '1 m',
+    windowMs: 60 * 1000,
+    failureMode: 'fail-open',
+  });
+
+  if (!result.allowed) {
+    return createRateLimitErrorResponse(result);
+  }
+  return null;
+}
+
 export async function GET(req: NextRequest) {
   const isAuthed = await isAuthenticatedAdmin(req);
   if (!isAuthed) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
+
+  const rateLimitRes = await checkAdminProductsRateLimit(req);
+  if (rateLimitRes) return rateLimitRes;
 
   try {
     const products = await getAllProductsAdmin();
@@ -37,8 +62,9 @@ export async function GET(req: NextRequest) {
       data: productsWithVariants,
     });
   } catch (err: any) {
+    console.error('Failed to fetch products:', err);
     return NextResponse.json(
-      { success: false, error: err.message || 'Failed to fetch products' },
+      { success: false, error: 'Failed to fetch products' },
       { status: 500 }
     );
   }
@@ -49,6 +75,9 @@ export async function POST(req: NextRequest) {
   if (!isAuthed) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
+
+  const rateLimitRes = await checkAdminProductsRateLimit(req);
+  if (rateLimitRes) return rateLimitRes;
 
   try {
     const body = await req.json();
@@ -141,7 +170,7 @@ export async function POST(req: NextRequest) {
   } catch (err: any) {
     console.error('Failed to create product:', err);
     return NextResponse.json(
-      { success: false, error: err.message || 'Failed to create product' },
+      { success: false, error: 'Failed to create product' },
       { status: 500 }
     );
   }
@@ -152,6 +181,9 @@ export async function PATCH(req: NextRequest) {
   if (!isAuthed) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
+
+  const rateLimitRes = await checkAdminProductsRateLimit(req);
+  if (rateLimitRes) return rateLimitRes;
 
   try {
     const body = await req.json();
@@ -203,7 +235,7 @@ export async function PATCH(req: NextRequest) {
   } catch (err: any) {
     console.error('Failed to update product:', err);
     return NextResponse.json(
-      { success: false, error: err.message || 'Failed to update product' },
+      { success: false, error: 'Failed to update product' },
       { status: 500 }
     );
   }
@@ -214,6 +246,9 @@ export async function DELETE(req: NextRequest) {
   if (!isAuthed) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
+
+  const rateLimitRes = await checkAdminProductsRateLimit(req);
+  if (rateLimitRes) return rateLimitRes;
 
   try {
     const { searchParams } = new URL(req.url);
@@ -265,8 +300,9 @@ export async function DELETE(req: NextRequest) {
       archived,
     });
   } catch (err: any) {
+    console.error('Failed to process product deletion:', err);
     return NextResponse.json(
-      { success: false, error: err.message || 'Failed to process product deletion' },
+      { success: false, error: 'Failed to process product deletion' },
       { status: 500 }
     );
   }

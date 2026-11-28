@@ -1,9 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAuthenticatedAdmin } from '@/lib/admin/auth';
 import { getSupabaseAdmin, isSupabaseConfigured } from '@/lib/supabase/admin';
+import {
+  extractClientIp,
+  checkRateLimit,
+  createRateLimitErrorResponse,
+} from '@/lib/security/rate-limit';
+import {
+  validateUploadedFile,
+  type VerifiedImageType,
+} from '@/lib/security/upload-validation';
 
-const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/avif'];
+const ALLOWED_MIME_TYPES: VerifiedImageType[] = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/avif',
+];
+// Application-level per-file limit (note: Vercel Serverless Functions enforce a ~4.5 MB
+// platform request-body limit before application-level validation runs).
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+const MAX_FILES_PER_REQUEST = 10;
 
 export async function POST(req: NextRequest) {
   const isAuthed = await isAuthenticatedAdmin(req);
@@ -11,26 +28,53 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
 
+  const clientIp = extractClientIp(req);
+  const rateLimitResult = await checkRateLimit({
+    endpoint: 'admin_upload',
+    identifier: clientIp,
+    limit: 30,
+    window: '10 m',
+    windowMs: 10 * 60 * 1000,
+    failureMode: 'fail-open',
+  });
+
+  if (!rateLimitResult.allowed) {
+    return createRateLimitErrorResponse(rateLimitResult);
+  }
+
   try {
     const formData = await req.formData();
-    
+
     // Support both multiple files ('files') and legacy single file ('file')
-    const incomingFiles = formData.getAll('files') as File[];
-    const singleFile = formData.get('file') as File | null;
-    
-    const filesToUpload: File[] = incomingFiles.length > 0 
-      ? incomingFiles 
-      : (singleFile ? [singleFile] : []);
+    const incomingFiles = formData.getAll('files').filter((f): f is File => f instanceof File);
+    const singleFile = formData.get('file');
+
+    const filesToUpload: File[] =
+      incomingFiles.length > 0
+        ? incomingFiles
+        : singleFile instanceof File
+        ? [singleFile]
+        : [];
 
     if (filesToUpload.length === 0) {
       return NextResponse.json({ success: false, error: 'No files uploaded' }, { status: 400 });
     }
 
+    if (filesToUpload.length > MAX_FILES_PER_REQUEST) {
+      return NextResponse.json(
+        { success: false, error: `Maximum ${MAX_FILES_PER_REQUEST} files allowed per request` },
+        { status: 400 }
+      );
+    }
+
     if (!isSupabaseConfigured()) {
-      return NextResponse.json({
-        success: false,
-        error: 'Supabase Storage is not configured. Please add SUPABASE_SERVICE_ROLE_KEY to .env.local to enable real image uploads.',
-      }, { status: 503 });
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Storage service is not configured.',
+        },
+        { status: 503 }
+      );
     }
 
     const supabase = getSupabaseAdmin();
@@ -38,39 +82,32 @@ export async function POST(req: NextRequest) {
     const errors: Array<{ fileName: string; error: string }> = [];
 
     for (const file of filesToUpload) {
-      // Validate file type
-      if (!ALLOWED_MIME_TYPES.includes(file.type)) {
-        errors.push({
-          fileName: file.name,
-          error: `Invalid file type (${file.type}). Allowed: JPG, PNG, WEBP, AVIF`,
-        });
-        continue;
-      }
+      const validation = await validateUploadedFile(file, {
+        allowedTypes: ALLOWED_MIME_TYPES,
+        maxBytes: MAX_FILE_SIZE_BYTES,
+      });
 
-      // Validate file size
-      if (file.size > MAX_FILE_SIZE_BYTES) {
+      if (!validation.valid || !validation.buffer || !validation.extension || !validation.mimeType) {
         errors.push({
           fileName: file.name,
-          error: `File size exceeds 5MB limit (${(file.size / (1024 * 1024)).toFixed(1)}MB)`,
+          error: validation.error || 'Invalid image file',
         });
         continue;
       }
 
       try {
-        const arrayBuffer = await file.arrayBuffer();
-        const buffer = Buffer.from(arrayBuffer);
-        const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
-        const safeName = `product_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+        // Derive stored extension strictly from verified image type
+        const safeName = `product_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${validation.extension}`;
 
         const { data, error } = await supabase.storage
           .from('lyven-products')
-          .upload(safeName, buffer, {
-            contentType: file.type,
+          .upload(safeName, validation.buffer, {
+            contentType: validation.mimeType,
             upsert: true,
           });
 
         if (error) {
-          errors.push({ fileName: file.name, error: error.message });
+          errors.push({ fileName: file.name, error: 'Storage upload failed' });
           continue;
         }
 
@@ -84,17 +121,21 @@ export async function POST(req: NextRequest) {
           name: safeName,
         });
       } catch (fileErr: any) {
-        errors.push({ fileName: file.name, error: fileErr?.message || 'Upload exception' });
+        console.warn('[Admin Upload] File upload exception:', fileErr?.message || 'unknown');
+        errors.push({ fileName: file.name, error: 'Upload failed' });
       }
     }
 
     // If all uploads failed
     if (uploadedFiles.length === 0) {
-      return NextResponse.json({
-        success: false,
-        error: errors.map((e) => `${e.fileName}: ${e.error}`).join('; ') || 'Failed to upload files',
-        errors,
-      }, { status: 400 });
+      return NextResponse.json(
+        {
+          success: false,
+          error: errors.map((e) => `${e.fileName}: ${e.error}`).join('; ') || 'Failed to upload files',
+          errors,
+        },
+        { status: 400 }
+      );
     }
 
     // Success (even if partial)
@@ -112,9 +153,9 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: any) {
-    console.error('Image upload error:', err);
+    console.error('[Admin Upload] Unexpected error:', err?.message || err);
     return NextResponse.json(
-      { success: false, error: err.message || 'Image upload failed' },
+      { success: false, error: 'Image upload failed' },
       { status: 500 }
     );
   }

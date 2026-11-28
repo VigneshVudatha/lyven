@@ -1488,8 +1488,9 @@ export async function getAllOrders(): Promise<Order[]> {
   );
 }
 
-export async function getOrdersByUserId(userId: string): Promise<Order[]> {
+export async function getOrdersByUserId(userId: string, limit: number = 50): Promise<Order[]> {
   if (!userId) return [];
+  const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 50);
 
   if (isSupabaseConfigured()) {
     try {
@@ -1498,7 +1499,8 @@ export async function getOrdersByUserId(userId: string): Promise<Order[]> {
         .from('orders')
         .select('*, order_items(*)')
         .eq('user_id', userId)
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .limit(safeLimit);
 
       if (!error && data) {
         const orders = data.map(mapRowToOrder);
@@ -1512,7 +1514,8 @@ export async function getOrdersByUserId(userId: string): Promise<Order[]> {
 
   return Array.from(inMemoryOrders.values())
     .filter((o) => o.userId === userId)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .slice(0, safeLimit);
 }
 
 // ====================================================================
