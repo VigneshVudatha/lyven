@@ -1,12 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getOrderByRef } from '@/lib/db/repository';
 import { verifyOrderLookupToken, verifyMobileLast4 } from '@/lib/orders/lookup-token';
+import {
+  extractClientIp,
+  checkRateLimit,
+  createRateLimitErrorResponse,
+} from '@/lib/security/rate-limit';
 
 const GENERIC_VERIFICATION_ERROR =
   'Order could not be verified. Please check your order reference and verification details.';
+const FIFTEEN_MIN_MS = 15 * 60 * 1000;
 
 export async function POST(req: NextRequest) {
   try {
+    const clientIp = extractClientIp(req);
+
+    // 1. Enforce IP-wide rate limit (20 per IP / 15 minutes, fail-closed)
+    const ipLimitResult = await checkRateLimit({
+      endpoint: 'orders_lookup_ip',
+      identifier: clientIp,
+      limit: 20,
+      window: '15 m',
+      windowMs: FIFTEEN_MIN_MS,
+      failureMode: 'fail-closed',
+    });
+
+    if (!ipLimitResult.allowed) {
+      return createRateLimitErrorResponse(ipLimitResult);
+    }
+
     const body = await req.json().catch(() => ({}));
     const ref = typeof body?.ref === 'string' ? body.ref.trim() : '';
     const token = typeof body?.token === 'string' ? body.token.trim() : '';
@@ -17,6 +39,20 @@ export async function POST(req: NextRequest) {
         { success: false, error: 'A valid order reference is required' },
         { status: 400 }
       );
+    }
+
+    // 2. Enforce IP + normalized orderRef limit (8 per IP + ref / 15 minutes, fail-closed)
+    const ipRefLimitResult = await checkRateLimit({
+      endpoint: 'orders_lookup_ip_ref',
+      identifier: `${clientIp}:${ref.toUpperCase()}`,
+      limit: 8,
+      window: '15 m',
+      windowMs: FIFTEEN_MIN_MS,
+      failureMode: 'fail-closed',
+    });
+
+    if (!ipRefLimitResult.allowed) {
+      return createRateLimitErrorResponse(ipRefLimitResult);
     }
 
     // Require at least one verification factor (signed token or 4-digit mobile suffix)

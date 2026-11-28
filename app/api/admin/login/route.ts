@@ -5,9 +5,28 @@ import {
   verifyAdminPassword,
   COOKIE_NAME,
 } from '@/lib/admin/auth';
+import {
+  extractClientIp,
+  checkRateLimit,
+  createRateLimitErrorResponse,
+} from '@/lib/security/rate-limit';
 
 export async function POST(req: NextRequest) {
   try {
+    const clientIp = extractClientIp(req);
+    const rateLimitResult = await checkRateLimit({
+      endpoint: 'admin_login',
+      identifier: clientIp,
+      limit: 5,
+      window: '15 m',
+      windowMs: 15 * 60 * 1000,
+      failureMode: 'fail-closed',
+    });
+
+    if (!rateLimitResult.allowed) {
+      return createRateLimitErrorResponse(rateLimitResult);
+    }
+
     const body = await req.json().catch(() => ({}));
     const password = body?.password;
 

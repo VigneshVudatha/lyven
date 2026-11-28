@@ -17,9 +17,28 @@ import {
 import { sendAdminOrderNotification, sendCustomerOrderConfirmation } from '@/lib/email/notifications';
 import { createClient } from '@/lib/supabase/server';
 import { generateOrderLookupToken } from '@/lib/orders/lookup-token';
+import {
+  extractClientIp,
+  checkRateLimit,
+  createRateLimitErrorResponse,
+} from '@/lib/security/rate-limit';
 
 export async function POST(req: NextRequest) {
   try {
+    const clientIp = extractClientIp(req);
+    const rateLimitResult = await checkRateLimit({
+      endpoint: 'orders_create',
+      identifier: clientIp,
+      limit: 6,
+      window: '10 m',
+      windowMs: 10 * 60 * 1000,
+      failureMode: 'fail-open',
+    });
+
+    if (!rateLimitResult.allowed) {
+      return createRateLimitErrorResponse(rateLimitResult);
+    }
+
     const body: CheckoutPayload = await req.json();
 
     // Idempotency check

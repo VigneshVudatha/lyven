@@ -10,9 +10,28 @@ import {
   transitionOrderToPaid,
 } from '@/lib/db/repository';
 import { sendPaymentSuccessNotification } from '@/lib/email/notifications';
+import {
+  extractClientIp,
+  checkRateLimit,
+  createRateLimitErrorResponse,
+} from '@/lib/security/rate-limit';
 
 export async function POST(req: NextRequest) {
   try {
+    const clientIp = extractClientIp(req);
+    const rateLimitResult = await checkRateLimit({
+      endpoint: 'payments_verify',
+      identifier: clientIp,
+      limit: 15,
+      window: '10 m',
+      windowMs: 10 * 60 * 1000,
+      failureMode: 'fail-open',
+    });
+
+    if (!rateLimitResult.allowed) {
+      return createRateLimitErrorResponse(rateLimitResult);
+    }
+
     const body = await req.json().catch(() => ({}));
     const orderId = body.orderId || body.order_id;
     const razorpayOrderId = body.razorpayOrderId || body.razorpay_order_id;
@@ -71,8 +90,9 @@ export async function POST(req: NextRequest) {
     const isSignatureValid = signatureSafeEqual(expectedSignature, razorpaySignature);
 
     if (!isSignatureValid) {
-      // Mark payment as failed to prevent unpaid dispatch
-      await updateOrder(order.id, { paymentStatus: 'FAILED' });
+      // Do NOT mark a legitimate pending order as FAILED on an unauthenticated invalid signature.
+      // Authoritative payment failures are recorded via the signed Razorpay webhook (payment.failed).
+      console.warn('[Payment Verification] Rejected invalid cryptographic signature');
 
       return NextResponse.json(
         { success: false, error: 'Payment verification failed — invalid cryptographic signature' },
