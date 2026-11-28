@@ -1,11 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { generateAdminToken, ADMIN_PASSWORD, COOKIE_NAME } from '@/lib/admin/auth';
+import {
+  generateAdminToken,
+  getAdminSecret,
+  verifyAdminPassword,
+  COOKIE_NAME,
+} from '@/lib/admin/auth';
 
 export async function POST(req: NextRequest) {
   try {
-    const { password } = await req.json();
+    const body = await req.json().catch(() => ({}));
+    const password = body?.password;
 
-    if (!password || password !== ADMIN_PASSWORD) {
+    if (!getAdminSecret()) {
+      console.error('[Admin Auth] Configuration error: ADMIN_SECRET is not configured');
+      return NextResponse.json(
+        { success: false, error: 'Admin authentication is not configured' },
+        { status: 500 }
+      );
+    }
+
+    const { valid, configured } = verifyAdminPassword(password);
+    if (!configured) {
+      console.error('[Admin Auth] Configuration error: ADMIN_PASSWORD is not configured');
+      return NextResponse.json(
+        { success: false, error: 'Admin authentication is not configured' },
+        { status: 500 }
+      );
+    }
+
+    if (!valid) {
       return NextResponse.json(
         { success: false, error: 'Invalid administrator credentials' },
         { status: 401 }
@@ -29,7 +52,7 @@ export async function POST(req: NextRequest) {
     });
 
     return response;
-  } catch (error: any) {
+  } catch {
     return NextResponse.json(
       { success: false, error: 'Login service failed' },
       { status: 500 }
