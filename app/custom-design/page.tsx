@@ -129,10 +129,10 @@ export default function CustomDesignPage() {
       return;
     }
 
-    // Validate size limit (10MB)
-    const maxSize = 10 * 1024 * 1024;
+    // Validate size limit (4MB to stay within Vercel serverless request body limit)
+    const maxSize = 4 * 1024 * 1024;
     if (file.size > maxSize) {
-      setFileError('Image exceeds the 10 MB limit. Please select a smaller file.');
+      setFileError('Image exceeds the 4 MB limit. Please select a smaller image under 4 MB.');
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
@@ -338,7 +338,7 @@ export default function CustomDesignPage() {
                 >
                   <Upload className="w-3.5 h-3.5 text-[#C9A45C] group-hover:scale-110 transition-transform" />
                   <span>Attach reference image</span>
-                  <span className="text-[10px] text-[#A1A1AA] font-mono hidden sm:inline">(PNG, JPG, WebP up to 10MB)</span>
+                  <span className="text-[10px] text-[#A1A1AA] font-mono hidden sm:inline">(PNG, JPG, WebP up to 4MB)</span>
                 </label>
 
                 {fileError && (

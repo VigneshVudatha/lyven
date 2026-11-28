@@ -17,9 +17,10 @@ const ALLOWED_MIME_TYPES: VerifiedImageType[] = [
   'image/webp',
   'image/avif',
 ];
-// Application-level per-file limit (note: Vercel Serverless Functions enforce a ~4.5 MB
-// platform request-body limit before application-level validation runs).
-const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+// Application-level per-file and total-batch limits sized for Vercel's ~4.5 MB
+// serverless request-body limit (accounting for multipart overhead).
+const MAX_FILE_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB
+const MAX_TOTAL_UPLOAD_BYTES = 4 * 1024 * 1024; // 4 MB total per request
 const MAX_FILES_PER_REQUEST = 10;
 
 export async function POST(req: NextRequest) {
@@ -64,6 +65,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { success: false, error: `Maximum ${MAX_FILES_PER_REQUEST} files allowed per request` },
         { status: 400 }
+      );
+    }
+
+    const totalUploadBytes = filesToUpload.reduce((sum, f) => sum + (f.size || 0), 0);
+    if (totalUploadBytes > MAX_TOTAL_UPLOAD_BYTES) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Total upload size exceeds the 4 MB per-request limit. Please upload fewer or smaller images per batch.',
+        },
+        { status: 413 }
       );
     }
 

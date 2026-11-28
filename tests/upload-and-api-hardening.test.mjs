@@ -264,7 +264,7 @@ test('custom-design/enquire rate limit enforces 5 req / 15m and fail-closed in p
   assert.match(routeSrc, /failureMode:\s*['"]fail-closed['"]/);
   assert.match(routeSrc, /limit:\s*5/);
   assert.match(routeSrc, /window:\s*['"]15 m['"]/);
-  assert.match(routeSrc, /MAX_CUSTOM_DESIGN_BYTES\s*=\s*10\s*\*\s*1024\s*\*\s*1024/);
+  assert.match(routeSrc, /MAX_CUSTOM_DESIGN_BYTES\s*=\s*4\s*\*\s*1024\s*\*\s*1024/);
   assert.match(routeSrc, /uploadedEntries\.length\s*>\s*1/);
   assert.match(routeSrc, /\.remove\(\[uploadedStoragePath\]\)/);
   // Must not accept arbitrary referenceFileUrl from JSON body
@@ -275,7 +275,8 @@ test('admin/upload enforces auth, 10-file cap, 5MB limit, magic-byte validation,
   const src = readSource('app/api/admin/upload/route.ts');
   assert.match(src, /isAuthenticatedAdmin/);
   assert.match(src, /MAX_FILES_PER_REQUEST\s*=\s*10/);
-  assert.match(src, /MAX_FILE_SIZE_BYTES\s*=\s*5\s*\*\s*1024\s*\*\s*1024/);
+  assert.match(src, /MAX_FILE_SIZE_BYTES\s*=\s*4\s*\*\s*1024\s*\*\s*1024/);
+  assert.match(src, /MAX_TOTAL_UPLOAD_BYTES\s*=\s*4\s*\*\s*1024\s*\*\s*1024/);
   assert.match(src, /validateUploadedFile/);
   assert.match(src, /validation\.extension/);
   assert.doesNotMatch(src, /err\.message/);

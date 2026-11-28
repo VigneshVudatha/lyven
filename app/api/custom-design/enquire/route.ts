@@ -16,9 +16,9 @@ const CUSTOM_DESIGN_ALLOWED_TYPES: VerifiedImageType[] = [
   'image/jpeg',
   'image/webp',
 ];
-// Application-level per-file limit (note: Vercel Serverless Functions enforce a ~4.5 MB
-// platform request-body limit before application-level validation runs).
-const MAX_CUSTOM_DESIGN_BYTES = 10 * 1024 * 1024; // 10 MB
+// Application-level per-file limit sized for Vercel's ~4.5 MB serverless request-body
+// limit (accounting for multipart boundaries and form fields).
+const MAX_CUSTOM_DESIGN_BYTES = 4 * 1024 * 1024; // 4 MB
 const MAX_DESCRIPTION_LENGTH = 1000;
 const MAX_NAME_LENGTH = 100;
 const MAX_PHONE_LENGTH = 20;

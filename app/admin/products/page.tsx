@@ -145,6 +145,28 @@ export default function AdminProductsPage() {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
 
+    const MAX_FILES = 10;
+    const MAX_BATCH_BYTES = 4 * 1024 * 1024; // 4 MB to fit Vercel serverless request limit
+
+    if (fileList.length > MAX_FILES) {
+      setStatusMsg({ type: 'error', text: `Maximum ${MAX_FILES} images allowed per upload batch.` });
+      e.target.value = '';
+      return;
+    }
+
+    let totalBytes = 0;
+    for (let i = 0; i < fileList.length; i++) {
+      totalBytes += fileList[i].size;
+    }
+    if (totalBytes > MAX_BATCH_BYTES) {
+      setStatusMsg({
+        type: 'error',
+        text: 'Selected images exceed the 4 MB per-batch upload limit. Please select smaller images or upload in smaller batches.',
+      });
+      e.target.value = '';
+      return;
+    }
+
     try {
       setUploadingImage(true);
       const fd = new FormData();

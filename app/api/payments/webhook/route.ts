@@ -9,6 +9,7 @@ import {
   transitionOrderToPaid,
 } from '@/lib/db/repository';
 import { sendPaymentSuccessNotification } from '@/lib/email/notifications';
+import { validateWebhookPaymentDetails } from '@/lib/payments/webhook-validation';
 
 export async function POST(req: NextRequest) {
   try {
@@ -65,6 +66,28 @@ export async function POST(req: NextRequest) {
     if (!order) {
       console.warn(`[Webhook] Order not found for Razorpay order ID: ${rzpOrderId}`);
       return NextResponse.json({ status: 'order_not_found' });
+    }
+
+    const paymentValidation = validateWebhookPaymentDetails({
+      event,
+      orderTotalPaise: order.totalPaise,
+      expectedRazorpayOrderId: order.razorpayOrderId,
+      payloadRazorpayOrderId: rzpOrderId,
+      paymentAmountPaise: paymentEntity?.amount,
+      paymentCurrency: paymentEntity?.currency,
+      orderPaidAmountPaise: orderEntity?.amount_paid,
+      orderAmountPaise: orderEntity?.amount,
+      orderCurrency: orderEntity?.currency,
+    });
+
+    if (!paymentValidation.valid) {
+      console.warn(
+        `[Webhook] Rejected ${event} for order ${order.orderRef}: ${paymentValidation.reason}`
+      );
+      return NextResponse.json(
+        { success: false, error: 'Webhook payment verification failed' },
+        { status: 400 }
+      );
     }
 
     if (event === 'payment.captured' || event === 'order.paid') {
