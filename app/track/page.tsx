@@ -46,30 +46,53 @@ function TrackOrderContent() {
   const searchParams = useSearchParams();
   const queryRef = searchParams.get('ref');
   const [reference, setReference] = useState(queryRef || '');
+  const [mobileLast4, setMobileLast4] = useState('');
   const [loading, setLoading] = useState(false);
   const [order, setOrder] = useState<TrackedOrderData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [searched, setSearched] = useState(false);
   const [showInvoice, setShowInvoice] = useState(false);
 
+  const getStoredToken = (orderRef: string): string | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+      return window.sessionStorage.getItem(
+        `lyven_lookup_token:${orderRef.trim().toUpperCase()}`
+      );
+    } catch {
+      return null;
+    }
+  };
+
   useEffect(() => {
     if (queryRef) {
       setReference(queryRef);
-      lookupOrder(queryRef);
+      const storedToken = getStoredToken(queryRef);
+      if (storedToken) {
+        lookupOrder(queryRef, { token: storedToken });
+      }
     }
   }, [queryRef]);
 
-  const lookupOrder = async (refStr: string) => {
+  const lookupOrder = async (refStr: string, opts: { token?: string; mobileLast4?: string }) => {
     setLoading(true);
     setError(null);
     setSearched(true);
 
     try {
-      const res = await fetch(`/api/orders/lookup?ref=${encodeURIComponent(refStr.trim())}`);
+      const res = await fetch('/api/orders/lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ref: refStr.trim(),
+          token: opts.token || undefined,
+          mobileLast4: opts.mobileLast4?.trim() || undefined,
+        }),
+      });
       const data = await res.json();
 
       if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Order not found. Please verify your reference number.');
+        throw new Error(data.error || 'Order could not be verified. Please check your details.');
       }
 
       setOrder(data.data);
@@ -83,8 +106,8 @@ function TrackOrderContent() {
 
   const handleTrack = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reference.trim()) return;
-    await lookupOrder(reference);
+    if (!reference.trim() || mobileLast4.trim().length !== 4) return;
+    await lookupOrder(reference, { mobileLast4 });
   };
 
   const getStepStatus = (stepIndex: number, currentStatus: string) => {
@@ -144,9 +167,22 @@ function TrackOrderContent() {
                 required
               />
             </div>
+            <div className="sm:w-52">
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={4}
+                value={mobileLast4}
+                onChange={(e) => setMobileLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="MOBILE LAST 4 DIGITS"
+                aria-label="Last 4 digits of registered mobile number"
+                className="w-full bg-white border border-[#E7E5DD] focus:border-[#C9A45C] focus:ring-1 focus:ring-[#C9A45C] rounded-xl px-4 py-3.5 text-xs sm:text-sm tracking-wider text-[#0B0B0D] placeholder-neutral-400 focus:outline-none transition-colors font-mono shadow-xs"
+                required
+              />
+            </div>
             <button
               type="submit"
-              disabled={loading || !reference.trim()}
+              disabled={loading || !reference.trim() || mobileLast4.length !== 4}
               className="bg-[#0B0B0D] hover:bg-neutral-800 text-[#FAF8F3] font-bold text-xs uppercase tracking-wider px-7 py-3.5 rounded-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 shadow-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A45C]"
             >
               {loading ? (

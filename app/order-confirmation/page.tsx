@@ -47,7 +47,49 @@ function OrderConfirmationContent() {
   const [order, setOrder] = useState<OrderData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [needsMobileVerify, setNeedsMobileVerify] = useState(false);
+  const [mobileLast4, setMobileLast4] = useState('');
   const [showInvoice, setShowInvoice] = useState(false);
+
+  const getStoredToken = (orderRef: string): string | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+      return window.sessionStorage.getItem(
+        `lyven_lookup_token:${orderRef.trim().toUpperCase()}`
+      );
+    } catch {
+      return null;
+    }
+  };
+
+  const fetchConfirmation = (orderRef: string, opts: { token?: string | null; mobileLast4?: string }) => {
+    setLoading(true);
+    setError(null);
+
+    fetch('/api/orders/lookup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ref: orderRef.trim(),
+        token: opts.token || undefined,
+        mobileLast4: opts.mobileLast4 || undefined,
+      }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          setOrder(data.data);
+          setNeedsMobileVerify(false);
+        } else {
+          setNeedsMobileVerify(true);
+          if (opts.mobileLast4) {
+            setError(data.error || 'Verification failed');
+          }
+        }
+      })
+      .catch(() => setError('Failed to load order details'))
+      .finally(() => setLoading(false));
+  };
 
   useEffect(() => {
     if (!ref) {
@@ -56,17 +98,14 @@ function OrderConfirmationContent() {
       return;
     }
 
-    fetch(`/api/orders/lookup?ref=${encodeURIComponent(ref)}`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.success) {
-          setOrder(data.data);
-        } else {
-          setError(data.error || 'Order not found');
-        }
-      })
-      .catch(() => setError('Failed to load order details'))
-      .finally(() => setLoading(false));
+    const storedToken = getStoredToken(ref);
+    if (!storedToken) {
+      setNeedsMobileVerify(true);
+      setLoading(false);
+      return;
+    }
+
+    fetchConfirmation(ref, { token: storedToken });
   }, [ref]);
 
   if (loading) {
@@ -74,6 +113,45 @@ function OrderConfirmationContent() {
       <div className="bg-[#FAF8F3] min-h-[60vh] flex flex-col items-center justify-center font-sans">
         <div className="w-8 h-8 border-2 border-[#C9A45C] border-t-transparent rounded-full animate-spin mb-3" />
         <p className="text-xs font-mono uppercase tracking-widest text-[#6B6E7B]">Loading your order...</p>
+      </div>
+    );
+  }
+
+  if (needsMobileVerify && ref && !order) {
+    return (
+      <div className="bg-[#FAF8F3] min-h-[60vh] flex flex-col items-center justify-center py-16 px-4 text-center font-sans">
+        <div className="max-w-md w-full bg-white border border-[#E7E5DD] rounded-2xl p-8 shadow-xs space-y-4">
+          <h2 className="text-lg font-extrabold text-[#0B0B0D]">Verify Your Order</h2>
+          <p className="text-xs text-[#6B6E7B]">
+            To protect your personal details for order <span className="font-mono font-bold text-[#0B0B0D]">{ref}</span>, please enter the last 4 digits of your registered mobile number.
+          </p>
+          {error && <p className="text-xs text-red-600 font-medium">{error}</p>}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              fetchConfirmation(ref, { mobileLast4 });
+            }}
+            className="space-y-3"
+          >
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={4}
+              value={mobileLast4}
+              onChange={(e) => setMobileLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              placeholder="Last 4 digits (e.g. 7759)"
+              className="w-full bg-[#FAF8F3] border border-[#E7E5DD] rounded-xl px-4 py-3 text-center text-sm font-mono tracking-widest text-[#0B0B0D] focus:outline-none focus:border-[#C9A45C]"
+              required
+            />
+            <button
+              type="submit"
+              disabled={mobileLast4.length !== 4}
+              className="w-full py-3.5 px-6 rounded-xl bg-[#0B0B0D] hover:bg-neutral-800 text-[#FAF8F3] font-bold text-xs uppercase tracking-wider transition-all disabled:opacity-50"
+            >
+              View Order Confirmation
+            </button>
+          </form>
+        </div>
       </div>
     );
   }
@@ -231,7 +309,7 @@ function OrderConfirmationContent() {
             <span>Tax Invoice</span>
           </button>
           <Link
-            href={`/track?ref=${order.orderRef}`}
+            href={`/track?ref=${encodeURIComponent(order.orderRef)}`}
             className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 bg-[#0B0B0D] hover:bg-neutral-800 text-[#FAF8F3] text-xs font-bold uppercase tracking-wider rounded-xl transition-colors shadow-xs"
           >
             <span>Track Order</span>

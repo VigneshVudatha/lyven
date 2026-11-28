@@ -16,6 +16,7 @@ import {
 } from '@/lib/db/repository';
 import { sendAdminOrderNotification, sendCustomerOrderConfirmation } from '@/lib/email/notifications';
 import { createClient } from '@/lib/supabase/server';
+import { generateOrderLookupToken } from '@/lib/orders/lookup-token';
 
 export async function POST(req: NextRequest) {
   try {
@@ -25,6 +26,12 @@ export async function POST(req: NextRequest) {
     if (await hasIdempotencyKey(body.idempotencyKey)) {
       const existingOrder = await getOrderByKey(body.idempotencyKey);
       if (existingOrder) {
+        let lookupToken: string | undefined;
+        try {
+          lookupToken = generateOrderLookupToken(existingOrder.orderRef);
+        } catch {
+          // If signing secret is absent, omit token rather than failing idempotent lookup
+        }
         return NextResponse.json({
           success: true,
           data: {
@@ -34,6 +41,7 @@ export async function POST(req: NextRequest) {
             paymentMethod: existingOrder.paymentMethod,
             razorpayOrderId: existingOrder.razorpayOrderId,
             razorpayKeyId: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
+            lookupToken,
           },
         });
       }
@@ -328,6 +336,13 @@ export async function POST(req: NextRequest) {
       await savePayment(paymentRecord);
     }
 
+    let lookupToken: string | undefined;
+    try {
+      lookupToken = generateOrderLookupToken(orderRef);
+    } catch {
+      // Omit lookup token if signing secret is unconfigured; /api/orders/lookup fails closed
+    }
+
     return NextResponse.json({
       success: true,
       data: {
@@ -337,6 +352,7 @@ export async function POST(req: NextRequest) {
         paymentMethod: body.paymentMethod,
         razorpayOrderId,
         razorpayKeyId: (process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY_ID)?.trim(),
+        lookupToken,
       },
     });
   } catch (err: any) {

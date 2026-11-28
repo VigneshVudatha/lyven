@@ -146,9 +146,23 @@ export default function CheckoutPage() {
         throw new Error(data.error || 'Failed to create order');
       }
 
+      const storeLookupToken = () => {
+        if (typeof window !== 'undefined' && data.data.lookupToken && data.data.orderRef) {
+          try {
+            window.sessionStorage.setItem(
+              `lyven_lookup_token:${String(data.data.orderRef).trim().toUpperCase()}`,
+              String(data.data.lookupToken)
+            );
+          } catch {
+            // Ignore sessionStorage errors in restricted browser contexts
+          }
+        }
+      };
+
       if (paymentMethod === 'COD') {
+        storeLookupToken();
         clearCart();
-        router.push(`/order-confirmation?ref=${data.data.orderRef}`);
+        router.push(`/order-confirmation?ref=${encodeURIComponent(data.data.orderRef)}`);
         return;
       }
 
@@ -194,8 +208,9 @@ export default function CheckoutPage() {
               throw new Error(verifyData.error || 'Payment verification failed');
             }
 
+            storeLookupToken();
             clearCart();
-            router.push(`/order-confirmation?ref=${data.data.orderRef}`);
+            router.push(`/order-confirmation?ref=${encodeURIComponent(data.data.orderRef)}`);
           } catch (err) {
             setError('Payment verification failed. Please contact support if amount was deducted.');
             setLoading(false);
