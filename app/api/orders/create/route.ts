@@ -39,6 +39,24 @@ export async function POST(req: NextRequest) {
       return createRateLimitErrorResponse(rateLimitResult);
     }
 
+    // Mandatory server-side customer authentication (never trust client identity)
+    const supabaseUserClient = await createClient();
+    const {
+      data: { user: authUser },
+      error: authError,
+    } = await supabaseUserClient.auth.getUser();
+
+    if (authError || !authUser?.id) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Authentication required. Please sign in to place an order.',
+          code: 'AUTH_REQUIRED',
+        },
+        { status: 401 }
+      );
+    }
+
     const body: CheckoutPayload = await req.json();
 
     // Idempotency check
@@ -271,26 +289,11 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Securely extract authenticated customer user_id from server session cookies
-    // (Never trusting or relying on client browser payload for ownership)
-    let authenticatedUserId: string | undefined;
-    try {
-      const supabaseUserClient = await createClient();
-      const {
-        data: { user: authUser },
-      } = await supabaseUserClient.auth.getUser();
-      if (authUser?.id) {
-        authenticatedUserId = authUser.id;
-      }
-    } catch {
-      // Unauthenticated checkout proceeds safely as guest
-    }
-
-    // Create order
+    // Create order associated strictly with verified server-side authUser.id
     const order: Order & { idempotencyKey: string } = {
       id: orderId,
       orderRef,
-      userId: authenticatedUserId,
+      userId: authUser.id,
       customer: {
         fullName: sanitize(body.customer.fullName),
         mobile: body.customer.mobile,

@@ -10,6 +10,7 @@ import {
   transitionOrderToPaid,
 } from '@/lib/db/repository';
 import { sendPaymentSuccessNotification } from '@/lib/email/notifications';
+import { createClient } from '@/lib/supabase/server';
 import {
   extractClientIp,
   checkRateLimit,
@@ -30,6 +31,20 @@ export async function POST(req: NextRequest) {
 
     if (!rateLimitResult.allowed) {
       return createRateLimitErrorResponse(rateLimitResult);
+    }
+
+    // Mandatory server-side customer authentication for browser payment verification
+    const supabaseUserClient = await createClient();
+    const {
+      data: { user: authUser },
+      error: authError,
+    } = await supabaseUserClient.auth.getUser();
+
+    if (authError || !authUser?.id) {
+      return NextResponse.json(
+        { success: false, error: 'Authentication required to verify payment.', code: 'AUTH_REQUIRED' },
+        { status: 401 }
+      );
     }
 
     const body = await req.json().catch(() => ({}));
@@ -61,6 +76,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { success: false, error: 'Order matching payment details not found' },
         { status: 404 }
+      );
+    }
+
+    if (order.userId && order.userId !== authUser.id) {
+      return NextResponse.json(
+        { success: false, error: 'You are not authorized to verify this order.' },
+        { status: 403 }
       );
     }
 

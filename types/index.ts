@@ -10,6 +10,7 @@ export interface Product {
   category: string;
   images: ProductImage[];
   active: boolean;
+  featured?: boolean;
   careInstructions?: string;
   createdAt: string;
   updatedAt: string;
@@ -60,9 +61,31 @@ export interface Cart {
 
 // ─── Order Types ─────────────────────────────────────────────────
 
+import type { FulfilmentStatus as _FulfilmentStatus } from '@/lib/orders/tracking-lifecycle';
+
 export type PaymentMethod = 'ONLINE' | 'COD';
 export type PaymentStatus = 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED';
-export type FulfilmentStatus = 'CONFIRMED' | 'PROCESSING' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED';
+export type FulfilmentStatus = _FulfilmentStatus;
+
+export interface OrderStatusHistoryEntry {
+  id: string;
+  orderId: string;
+  previousStatus: string | null;
+  newStatus: string;
+  changeType: 'FULFILMENT' | 'PAYMENT' | 'COURIER' | 'CANCELLATION' | string;
+  notes?: string;
+  trackingNote?: string;
+  changedBy: string;
+  createdAt: string;
+}
+
+export interface CustomerTrackingEvent {
+  status: FulfilmentStatus;
+  title: string;
+  description: string;
+  timestamp: string;
+  trackingNote?: string;
+}
 
 export interface OrderAddress {
   fullName: string;
@@ -108,10 +131,15 @@ export interface Order {
   courierName?: string;
   trackingId?: string;
   trackingUrl?: string;
+  dispatchedAt?: string;
+  deliveredAt?: string;
+  trackingNote?: string;
   cancellationReason?: string;
   notes?: string;
+  statusHistory?: OrderStatusHistoryEntry[];
   isTest?: boolean;
   isArchived?: boolean;
+  testStockRestored?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -146,9 +174,13 @@ export interface DashboardStats {
   pendingOrders: number;
   confirmedOrders: number;
   processingOrders: number;
+  readyForDispatchOrders?: number;
   shippedOrders: number;
+  outForDeliveryOrders?: number;
   deliveredOrders: number;
   cancelledOrders: number;
+  failedDeliveryOrders?: number;
+  returnedOrders?: number;
   paidCount: number;
   unpaidCount: number;
   onlineRevenuePaise: number;
@@ -209,6 +241,13 @@ export interface CheckoutResponse {
 
 // ─── Custom Design Enquiry Types ──────────────────────────────────
 
+export type CustomDesignEnquiryStatus =
+  | 'NEW'
+  | 'IN_DISCUSSION'
+  | 'DESIGN_APPROVED'
+  | 'COMPLETED'
+  | 'ARCHIVED';
+
 export interface CustomDesignEnquiry {
   id: string;
   enquiryRef: string;
@@ -218,11 +257,60 @@ export interface CustomDesignEnquiry {
   description?: string;
   referenceFileName?: string;
   referenceFileUrl?: string;
+  signedArtworkUrl?: string;
   customerName?: string;
   customerPhone?: string;
   whatsappUrl?: string;
-  status: 'NEW' | 'IN_DISCUSSION' | 'DESIGN_APPROVED' | 'COMPLETED' | 'ARCHIVED';
+  adminNotes?: string;
+  status: CustomDesignEnquiryStatus;
   createdAt: string;
   updatedAt: string;
+}
+
+// ─── Admin Portal 2.0 Types ──────────────────────────────────────
+
+export interface AdminAuditLog {
+  id: string;
+  actionType: string;
+  entityType: string;
+  entityId?: string;
+  adminId: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface StoreSettingsData {
+  storeName: string;
+  contactEmail: string;
+  supportWhatsApp: string;
+  shippingFeePaise: number;
+  freeShippingThresholdPaise: number;
+  gstRatePercent: number;
+  gstLegalName: string;
+  gstin?: string;
+  invoiceFooterNote: string;
+}
+
+export interface CustomerSummary {
+  customerKey: string;
+  fullName: string;
+  mobile: string;
+  email?: string;
+  city: string;
+  state: string;
+  totalOrders: number;
+  validOrdersCount: number;
+  lifetimeValuePaise: number;
+  firstOrderDate: string;
+  lastOrderDate: string;
+  isRepeat: boolean;
+}
+
+export interface PaginatedResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
 }
 

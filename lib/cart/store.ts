@@ -2,7 +2,8 @@
 
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { CartItem, Size } from '@/types';
+import type { CartItem } from '@/types';
+import { isCustomerAuthenticated } from '@/lib/auth/customer-auth';
 
 interface CartStore {
   items: CartItem[];
@@ -20,6 +21,7 @@ export const useCartStore = create<CartStore>()(
       items: [],
 
       addItem: (newItem: CartItem) => {
+        if (!isCustomerAuthenticated()) return;
         set((state) => {
           const existingIndex = state.items.findIndex(
             (item) => item.variantId === newItem.variantId

@@ -94,7 +94,7 @@ export default async function HomePage() {
             <span className="text-xs text-[#6B6E7B] mt-0.5 block font-sans">French Terry Combed Cotton</span>
           </div>
           <div className="p-5 rounded-[18px] bg-white border border-[#E7E5DD] shadow-2xs hover:border-[#C9A45C]/50 transition-colors">
-            <span className="text-base sm:text-lg font-bold text-[#0B0B0D] block font-mono">Flat ₹400</span>
+            <span className="text-base sm:text-lg font-bold text-[#0B0B0D] block font-mono">100% COTTON</span>
             <span className="text-xs text-[#6B6E7B] mt-0.5 block font-sans">Honest Direct Pricing</span>
           </div>
           <div className="p-5 rounded-[18px] bg-white border border-[#E7E5DD] shadow-2xs hover:border-[#C9A45C]/50 transition-colors">

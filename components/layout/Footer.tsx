@@ -90,7 +90,7 @@ export default function Footer() {
                   className="inline-flex items-center gap-2.5 text-[#D4D4D8] hover:text-[#25D366] transition-colors group"
                 >
                   <MessageCircle size={17} className="text-[#25D366] shrink-0 group-hover:scale-110 transition-transform fill-current" />
-                  <span>WhatsApp Concierge</span>
+                  <span>WhatsApp</span>
                 </a>
               </li>
               <li>

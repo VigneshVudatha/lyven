@@ -1,13 +1,21 @@
 import { getSupabaseAdmin, isSupabaseConfigured } from '@/lib/supabase/admin';
 import { SEED_PRODUCTS, SEED_VARIANTS } from '@/lib/products/data';
+import {
+  validateStatusTransition,
+  validateTrackingUrl,
+} from '@/lib/orders/tracking-lifecycle';
 import type {
   Product,
   ProductVariant,
   Order,
+  OrderStatusHistoryEntry,
   PaymentRecord,
   CustomDesignEnquiry,
+  CustomDesignEnquiryStatus,
   FulfilmentStatus,
   PaymentStatus,
+  AdminAuditLog,
+  StoreSettingsData,
 } from '@/types';
 
 // ====================================================================
@@ -17,6 +25,7 @@ const inMemoryOrders = new Map<string, Order & { idempotencyKey?: string }>();
 const inMemoryPayments = new Map<string, PaymentRecord>();
 const inMemoryProcessedKeys = new Set<string>();
 const inMemoryEnquiries = new Map<string, CustomDesignEnquiry>();
+const inMemoryOrderHistory = new Map<string, OrderStatusHistoryEntry[]>();
 const memoryProducts = new Map<string, Product>(SEED_PRODUCTS.map((p) => [p.id, { ...p }]));
 const memoryVariants = new Map<string, ProductVariant>(SEED_VARIANTS.map((v) => [v.id, { ...v }]));
 
@@ -128,6 +137,7 @@ function mapRowToProduct(p: any, images: any[] = []): Product {
     category: p.category || 'Oversized Graphic T-Shirts',
     careInstructions: p.care_instructions || undefined,
     active: Boolean(p.is_published),
+    featured: Boolean(p.is_featured),
     createdAt: p.created_at,
     updatedAt: p.updated_at,
     images: images
@@ -275,6 +285,7 @@ export async function createProduct(productData: {
   fabric?: string;
   careInstructions?: string;
   isPublished?: boolean;
+  isFeatured?: boolean;
   images?: { url: string; altText?: string; imageType?: string; displayOrder?: number; isPrimary?: boolean }[];
   variants?: { size: string; color?: string; sku: string; quantity: number }[];
 }): Promise<Product> {
@@ -298,6 +309,7 @@ export async function createProduct(productData: {
         fabric: productData.fabric || '240 GSM French Terry Combed Cotton',
         care_instructions: productData.careInstructions || null,
         is_published: productData.isPublished !== undefined ? productData.isPublished : true,
+        is_featured: productData.isFeatured !== undefined ? productData.isFeatured : false,
         created_at: now,
         updated_at: now,
       })
@@ -389,6 +401,7 @@ export async function updateProduct(
     category?: string;
     careInstructions?: string;
     isPublished?: boolean;
+    isFeatured?: boolean;
     images?: { url: string; altText?: string; imageType?: string; displayOrder?: number; isPrimary?: boolean }[];
   }
 ): Promise<Product | null> {
@@ -405,6 +418,7 @@ export async function updateProduct(
     if (updates.category) updatePayload.category = updates.category;
     if (updates.careInstructions !== undefined) updatePayload.care_instructions = updates.careInstructions;
     if (updates.isPublished !== undefined) updatePayload.is_published = updates.isPublished;
+    if (updates.isFeatured !== undefined) updatePayload.is_featured = updates.isFeatured;
 
     const { error: updErr } = await supabase.from('products').update(updatePayload).eq('id', id);
     if (updErr) {
@@ -762,22 +776,63 @@ export async function deductVariantStock(
   }
 }
 
+export async function getAllVariantsMap(productIds: string[]): Promise<Map<string, ProductVariant[]>> {
+  const map = new Map<string, ProductVariant[]>();
+  if (productIds.length === 0) return map;
+
+  if (isSupabaseConfigured()) {
+    try {
+      const supabase = getSupabaseAdmin();
+      const { data, error } = await supabase
+        .from('product_variants')
+        .select('*')
+        .in('product_id', productIds);
+
+      if (!error && data) {
+        for (const v of data) {
+          const list = map.get(v.product_id) || [];
+          list.push({
+            id: v.id,
+            productId: v.product_id,
+            size: v.size as any,
+            color: v.color || 'Jet Black',
+            sku: v.sku,
+            quantity: v.quantity,
+            active: Boolean(v.is_active),
+          });
+          map.set(v.product_id, list);
+        }
+        return map;
+      }
+    } catch (err) {
+      console.warn('[Supabase] getAllVariantsMap fallback:', err);
+    }
+  }
+
+  for (const v of memoryVariants.values()) {
+    if (productIds.includes(v.productId)) {
+      const list = map.get(v.productId) || [];
+      list.push(v);
+      map.set(v.productId, list);
+    }
+  }
+  return map;
+}
+
 export async function getInventoryMatrix() {
   const products = await getAllProductsAdmin();
-  const matrix = [];
+  const variantsMap = await getAllVariantsMap(products.map((p) => p.id));
 
-  for (const prod of products) {
-    const variants = await getVariantsForProduct(prod.id);
+  return products.map((prod) => {
+    const variants = variantsMap.get(prod.id) || [];
     const totalStock = variants.reduce((acc, v) => acc + v.quantity, 0);
-    matrix.push({
+    return {
       product: prod,
       variants,
       totalStock,
       lowStockVariants: variants.filter((v) => v.quantity <= 5),
-    });
-  }
-
-  return matrix;
+    };
+  });
 }
 
 // ====================================================================
@@ -831,13 +886,16 @@ export async function getOrderByKey(key: string): Promise<Order | null> {
 function isTestOrderRow(row: any): boolean {
   if (row.is_test) return true;
   const notes = (row.notes || '').toUpperCase();
-  if (notes.includes('[TEST_ORDER]') || notes.includes('[TEST]') || notes.includes('[DUMMY]')) return true;
-  const email = (row.customer_email || '').toLowerCase();
-  if (email.endsWith('@example.com') || email.endsWith('@test.com') || email.endsWith('@dummy.com')) return true;
-  const name = (row.customer_full_name || '').toLowerCase();
-  if (name.includes('test order') || name.includes('dummy') || name.includes('test user')) return true;
+  if (
+    notes.includes('[TEST_ORDER]') ||
+    notes.includes('[TEST]') ||
+    notes.includes('[DUMMY]') ||
+    notes.includes('[ARCHIVED_TEST_ORDER]')
+  ) {
+    return true;
+  }
   const ref = (row.order_ref || '').toUpperCase();
-  if (ref.includes('-TEST-') || ref.includes('RACE')) return true;
+  if (ref.includes('-TEST-')) return true;
   return false;
 }
 
@@ -886,11 +944,30 @@ function mapRowToOrder(row: any): Order {
     courierName: row.courier_name || undefined,
     trackingId: row.tracking_id || undefined,
     trackingUrl: row.tracking_url || undefined,
+    dispatchedAt: row.dispatched_at || undefined,
+    deliveredAt: row.delivered_at || undefined,
+    trackingNote: row.tracking_note || undefined,
     razorpayOrderId: row.razorpay_order_id || undefined,
     razorpayPaymentId: row.razorpay_payment_id || undefined,
     notes: row.notes || undefined,
+    statusHistory: Array.isArray(row.order_status_history)
+      ? [...row.order_status_history]
+          .sort((a: any, b: any) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+          .map((h: any) => ({
+            id: h.id,
+            orderId: h.order_id,
+            previousStatus: h.previous_status ?? null,
+            newStatus: h.new_status,
+            changeType: h.change_type,
+            notes: h.notes || undefined,
+            trackingNote: h.tracking_note || undefined,
+            changedBy: h.changed_by || 'system',
+            createdAt: h.created_at,
+          }))
+      : undefined,
     isTest: isTestOrderRow(row),
     isArchived: isArchivedOrderRow(row),
+    testStockRestored: Boolean(row.test_stock_restored),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -899,6 +976,18 @@ function mapRowToOrder(row: any): Order {
 export async function saveOrder(order: Order & { idempotencyKey: string }): Promise<void> {
   inMemoryOrders.set(order.id, order);
   inMemoryProcessedKeys.add(order.idempotencyKey);
+  inMemoryOrderHistory.set(order.id, [
+    {
+      id: `osh_${order.id}_init`,
+      orderId: order.id,
+      previousStatus: null,
+      newStatus: order.fulfilmentStatus,
+      changeType: 'FULFILMENT',
+      notes: `Order created via ${order.paymentMethod}`,
+      changedBy: 'system',
+      createdAt: order.createdAt,
+    },
+  ]);
 
   if (isSupabaseConfigured()) {
     try {
@@ -935,10 +1024,17 @@ export async function saveOrder(order: Order & { idempotencyKey: string }): Prom
 
       let { error: orderErr } = await supabase.from('orders').insert(insertPayload);
 
-      // Graceful fallback if database user_id migration has not yet been executed
-      if (orderErr && orderErr.message?.includes('user_id') && insertPayload.user_id) {
-        console.warn('[Supabase] user_id column not yet present, retrying without user_id:', orderErr.message);
-        delete insertPayload.user_id;
+      // Graceful fallback if optional migration columns have not yet been executed
+      if (
+        orderErr &&
+        (orderErr.message?.includes('user_id') ||
+          orderErr.message?.includes('discount_paise') ||
+          orderErr.message?.includes('coupon_code'))
+      ) {
+        console.warn('[Supabase] Optional order columns missing, retrying without them:', orderErr.message);
+        if (orderErr.message?.includes('user_id')) delete insertPayload.user_id;
+        if (orderErr.message?.includes('discount_paise')) delete insertPayload.discount_paise;
+        if (orderErr.message?.includes('coupon_code')) delete insertPayload.coupon_code;
         const retry = await supabase.from('orders').insert(insertPayload);
         orderErr = retry.error;
       }
@@ -1063,20 +1159,122 @@ export async function getOrderByRazorpayOrderId(rzpOrderId: string): Promise<Ord
   return null;
 }
 
+export async function getOrderStatusHistory(orderId: string): Promise<OrderStatusHistoryEntry[]> {
+  if (!orderId) return [];
+
+  if (isSupabaseConfigured()) {
+    try {
+      const supabase = getSupabaseAdmin();
+      const { data, error } = await supabase
+        .from('order_status_history')
+        .select('*')
+        .eq('order_id', orderId)
+        .order('created_at', { ascending: true });
+
+      if (!error && data) {
+        return data.map((h: any) => ({
+          id: h.id,
+          orderId: h.order_id,
+          previousStatus: h.previous_status ?? null,
+          newStatus: h.new_status,
+          changeType: h.change_type,
+          notes: h.notes || undefined,
+          trackingNote: h.tracking_note || undefined,
+          changedBy: h.changed_by || 'system',
+          createdAt: h.created_at,
+        }));
+      }
+    } catch (err) {
+      console.warn('[Supabase] getOrderStatusHistory error, using memory:', err);
+    }
+  }
+
+  return [...(inMemoryOrderHistory.get(orderId) || [])].sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+  );
+}
+
 export async function updateOrder(
   orderId: string,
   updates: Partial<Order>,
-  changedBy: string = 'admin'
+  changedBy: string = 'admin',
+  options?: { allowCorrectionOverride?: boolean; correctionReason?: string }
 ): Promise<Order | null> {
   const existing = await getOrderById(orderId);
   if (!existing) return null;
 
+  if (updates.fulfilmentStatus) {
+    const transition = validateStatusTransition(
+      existing.fulfilmentStatus,
+      updates.fulfilmentStatus,
+      options
+    );
+    if (!transition.valid) {
+      throw new Error(transition.error || 'Invalid fulfilment status transition');
+    }
+  }
+
+  if (updates.trackingUrl !== undefined) {
+    const urlCheck = validateTrackingUrl(updates.trackingUrl);
+    if (!urlCheck.valid) {
+      throw new Error(urlCheck.error || 'Invalid tracking URL');
+    }
+    updates.trackingUrl = urlCheck.normalized;
+  }
+
+  const now = new Date().toISOString();
+  const nextDispatchedAt =
+    updates.dispatchedAt !== undefined
+      ? updates.dispatchedAt || undefined
+      : updates.fulfilmentStatus === 'SHIPPED' && !existing.dispatchedAt
+      ? now
+      : existing.dispatchedAt;
+
+  const nextDeliveredAt =
+    updates.deliveredAt !== undefined
+      ? updates.deliveredAt || undefined
+      : updates.fulfilmentStatus === 'DELIVERED' && !existing.deliveredAt
+      ? now
+      : existing.deliveredAt;
+
   const updated: Order = {
     ...existing,
     ...updates,
-    updatedAt: new Date().toISOString(),
+    dispatchedAt: nextDispatchedAt,
+    deliveredAt: nextDeliveredAt,
+    updatedAt: now,
   };
   inMemoryOrders.set(orderId, updated);
+
+  const memHistory = inMemoryOrderHistory.get(orderId) || [];
+  if (updates.fulfilmentStatus && updates.fulfilmentStatus !== existing.fulfilmentStatus) {
+    memHistory.push({
+      id: `osh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      orderId,
+      previousStatus: existing.fulfilmentStatus,
+      newStatus: updates.fulfilmentStatus,
+      changeType: 'FULFILMENT',
+      notes: options?.correctionReason
+        ? `[OVERRIDE: ${options.correctionReason}] ${updates.notes || ''}`.trim()
+        : updates.notes || `Status changed to ${updates.fulfilmentStatus}`,
+      trackingNote: updates.trackingNote?.trim() ? updates.trackingNote.trim() : undefined,
+      changedBy,
+      createdAt: now,
+    });
+  }
+  if (updates.paymentStatus && updates.paymentStatus !== existing.paymentStatus) {
+    memHistory.push({
+      id: `osh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      orderId,
+      previousStatus: existing.paymentStatus,
+      newStatus: updates.paymentStatus,
+      changeType: 'PAYMENT',
+      notes: `Payment status updated to ${updates.paymentStatus}`,
+      changedBy,
+      createdAt: now,
+    });
+  }
+  inMemoryOrderHistory.set(orderId, memHistory);
 
   if (isSupabaseConfigured()) {
     try {
@@ -1085,24 +1283,54 @@ export async function updateOrder(
 
       if (updates.paymentStatus) dbUpdates.payment_status = updates.paymentStatus;
       if (updates.fulfilmentStatus) dbUpdates.fulfilment_status = updates.fulfilmentStatus;
-      if (updates.courierName !== undefined) dbUpdates.courier_name = updates.courierName;
-      if (updates.trackingId !== undefined) dbUpdates.tracking_id = updates.trackingId;
-      if (updates.trackingUrl !== undefined) dbUpdates.tracking_url = updates.trackingUrl;
+      if (updates.courierName !== undefined) dbUpdates.courier_name = updates.courierName || null;
+      if (updates.trackingId !== undefined) dbUpdates.tracking_id = updates.trackingId || null;
+      if (updates.trackingUrl !== undefined) dbUpdates.tracking_url = updates.trackingUrl || null;
       if (updates.razorpayPaymentId) dbUpdates.razorpay_payment_id = updates.razorpayPaymentId;
       if (updates.notes !== undefined) dbUpdates.notes = updates.notes;
+      if (updates.isTest !== undefined) dbUpdates.is_test = Boolean(updates.isTest);
+      if (updates.isArchived !== undefined) dbUpdates.is_archived = Boolean(updates.isArchived);
+      if (nextDispatchedAt !== existing.dispatchedAt) dbUpdates.dispatched_at = nextDispatchedAt || null;
+      if (nextDeliveredAt !== existing.deliveredAt) dbUpdates.delivered_at = nextDeliveredAt || null;
+      if (updates.trackingNote !== undefined) dbUpdates.tracking_note = updates.trackingNote || null;
 
-      await supabase.from('orders').update(dbUpdates).eq('id', orderId);
+      let { error: updateErr } = await supabase.from('orders').update(dbUpdates).eq('id', orderId);
+      // Graceful fallback if tracking/admin2 migration columns are not yet applied in Supabase
+      if (
+        updateErr &&
+        (updateErr.message?.includes('dispatched_at') ||
+          updateErr.message?.includes('delivered_at') ||
+          updateErr.message?.includes('tracking_note') ||
+          updateErr.message?.includes('is_test') ||
+          updateErr.message?.includes('is_archived'))
+      ) {
+        console.warn('[Supabase] Optional upgrade columns missing, retrying without new columns:', updateErr.message);
+        delete dbUpdates.dispatched_at;
+        delete dbUpdates.delivered_at;
+        delete dbUpdates.tracking_note;
+        delete dbUpdates.is_test;
+        delete dbUpdates.is_archived;
+        await supabase.from('orders').update(dbUpdates).eq('id', orderId);
+      }
 
       // Audit status transition in history
       if (updates.fulfilmentStatus && updates.fulfilmentStatus !== existing.fulfilmentStatus) {
-        await supabase.from('order_status_history').insert({
+        const historyPayload: any = {
           order_id: orderId,
           previous_status: existing.fulfilmentStatus,
           new_status: updates.fulfilmentStatus,
           change_type: 'FULFILMENT',
-          notes: updates.notes || `Status changed to ${updates.fulfilmentStatus}`,
+          notes: options?.correctionReason
+            ? `[OVERRIDE: ${options.correctionReason}] ${updates.notes || ''}`.trim()
+            : updates.notes || `Status changed to ${updates.fulfilmentStatus}`,
+          tracking_note: updates.trackingNote?.trim() ? updates.trackingNote.trim() : null,
           changed_by: changedBy,
-        });
+        };
+        const { error: histErr } = await supabase.from('order_status_history').insert(historyPayload);
+        if (histErr && histErr.message?.includes('tracking_note')) {
+          delete historyPayload.tracking_note;
+          await supabase.from('order_status_history').insert(historyPayload);
+        }
       }
 
       if (updates.paymentStatus && updates.paymentStatus !== existing.paymentStatus) {
@@ -1112,6 +1340,22 @@ export async function updateOrder(
           new_status: updates.paymentStatus,
           change_type: 'PAYMENT',
           notes: `Payment status updated to ${updates.paymentStatus}`,
+          changed_by: changedBy,
+        });
+      }
+
+      const courierChanged =
+        (updates.courierName !== undefined && updates.courierName !== existing.courierName) ||
+        (updates.trackingId !== undefined && updates.trackingId !== existing.trackingId) ||
+        (updates.trackingUrl !== undefined && updates.trackingUrl !== existing.trackingUrl);
+
+      if (courierChanged && (!updates.fulfilmentStatus || updates.fulfilmentStatus === existing.fulfilmentStatus)) {
+        await supabase.from('order_status_history').insert({
+          order_id: orderId,
+          previous_status: existing.fulfilmentStatus,
+          new_status: existing.fulfilmentStatus,
+          change_type: 'COURIER',
+          notes: `Courier details updated${updates.courierName ? ` (${updates.courierName})` : ''}${updates.trackingId ? ` AWB: ${updates.trackingId}` : ''}`,
           changed_by: changedBy,
         });
       }
@@ -1130,13 +1374,16 @@ export async function updateOrder(
 export function isTestOrder(order: Order): boolean {
   if (order.isTest) return true;
   const notes = (order.notes || '').toUpperCase();
-  if (notes.includes('[TEST_ORDER]') || notes.includes('[TEST]') || notes.includes('[DUMMY]') || notes.includes('[ARCHIVED_TEST_ORDER]')) return true;
-  const email = (order.customer.email || '').toLowerCase();
-  if (email.endsWith('@example.com') || email.endsWith('@test.com') || email.endsWith('@dummy.com')) return true;
-  const name = order.customer.fullName.toLowerCase();
-  if (name.includes('test order') || name.includes('dummy') || name.includes('test user')) return true;
+  if (
+    notes.includes('[TEST_ORDER]') ||
+    notes.includes('[TEST]') ||
+    notes.includes('[DUMMY]') ||
+    notes.includes('[ARCHIVED_TEST_ORDER]')
+  ) {
+    return true;
+  }
   const ref = order.orderRef.toUpperCase();
-  if (ref.includes('-TEST-') || ref.includes('RACE')) return true;
+  if (ref.includes('-TEST-')) return true;
   return false;
 }
 
@@ -1159,10 +1406,7 @@ export async function markOrderAsTest(
     currentNotes = currentNotes.replace(/\[TEST_ORDER\]/g, '').trim();
   }
 
-  const updated = await updateOrder(orderId, { notes: currentNotes });
-  if (updated) {
-    updated.isTest = isTest;
-  }
+  const updated = await updateOrder(orderId, { notes: currentNotes, isTest });
   return { success: true, order: updated || undefined };
 }
 
@@ -1182,28 +1426,62 @@ export async function deleteTestOrder(
     return { success: false, error: 'Order not found' };
   }
 
-  // CRITICAL PRODUCTION SAFETY: Verify order is a test order
+  // CRITICAL PRODUCTION SAFETY: Verify order is explicitly marked as a test order
   if (!isTestOrder(order)) {
     return {
       success: false,
-      error: 'CRITICAL SAFETY GUARD: Genuine customer orders cannot be deleted. Only verified test orders can be removed or archived.',
+      error: 'CRITICAL SAFETY GUARD: Only explicitly marked test orders can use test-order deletion with stock restoration.',
     };
   }
 
-  // Restore inventory if stock was deducted for this test order
+  // Restore inventory at most once (idempotent guard via testStockRestored)
   let restoredStockUnits = 0;
-  if (order.fulfilmentStatus !== 'CANCELLED') {
-    for (const item of order.items) {
-      if (item.variantId) {
-        const variant = await getVariantById(item.variantId);
-        if (variant) {
-          await updateVariantQuantity(
-            item.variantId,
-            variant.quantity + item.quantity,
-            undefined,
-            'ORDER_CANCELLED'
-          );
-          restoredStockUnits += item.quantity;
+  const shouldRestoreStock =
+    !order.testStockRestored &&
+    order.fulfilmentStatus !== 'CANCELLED' &&
+    order.paymentMethod === 'COD';
+
+  if (shouldRestoreStock) {
+    if (isSupabaseConfigured()) {
+      const supabase = getSupabaseAdmin();
+      const { data: claimed, error: claimErr } = await supabase
+        .from('orders')
+        .update({ test_stock_restored: true })
+        .eq('id', orderId)
+        .eq('test_stock_restored', false)
+        .select('id')
+        .maybeSingle();
+
+      if (claimed || (claimErr && claimErr.message?.includes('test_stock_restored'))) {
+        for (const item of order.items) {
+          if (item.variantId) {
+            const variant = await getVariantById(item.variantId);
+            if (variant) {
+              await updateVariantQuantity(
+                item.variantId,
+                variant.quantity + item.quantity,
+                undefined,
+                'ORDER_CANCELLED'
+              );
+              restoredStockUnits += item.quantity;
+            }
+          }
+        }
+      }
+    } else {
+      order.testStockRestored = true;
+      for (const item of order.items) {
+        if (item.variantId) {
+          const variant = await getVariantById(item.variantId);
+          if (variant) {
+            await updateVariantQuantity(
+              item.variantId,
+              variant.quantity + item.quantity,
+              undefined,
+              'ORDER_CANCELLED'
+            );
+            restoredStockUnits += item.quantity;
+          }
         }
       }
     }
@@ -1271,9 +1549,8 @@ export async function archiveOrder(orderId: string, archive: boolean = true): Pr
       .trim();
   }
 
-  const updated = await updateOrder(orderId, { notes: currentNotes });
+  const updated = await updateOrder(orderId, { notes: currentNotes, isArchived: archive });
   if (updated) {
-    updated.isArchived = archive;
     inMemoryOrders.set(orderId, updated);
   }
   return updated;
@@ -1285,33 +1562,10 @@ export interface OrderDeletionEligibility {
   suggestArchive: boolean;
 }
 
-export function checkOrderDeletionEligibility(order: Order): OrderDeletionEligibility {
-  // 1. Financial Record Protection
-  // If payment status is PAID, REFUNDED or has an active Razorpay payment record
-  if (order.paymentStatus === 'PAID' || order.paymentStatus === 'REFUNDED' || Boolean(order.razorpayPaymentId)) {
-    return {
-      canPermanentlyDelete: false,
-      reason: `This order contains verified payment records (Payment Status: ${order.paymentStatus}${
-        order.razorpayPaymentId ? `, Payment ID: ${order.razorpayPaymentId}` : ''
-      }). Indian GST regulations, financial accounting standards, and Razorpay merchant compliance mandate retaining all monetary transaction records for audit compliance. Permanent deletion is blocked to prevent loss of financial audit history. You can safely Archive this order instead to remove it from active operational views.`,
-      suggestArchive: true,
-    };
-  }
-
-  // 2. Active Customer Order Protection
-  // Live customer orders that are in CONFIRMED, PROCESSING, SHIPPED, or DELIVERED status
-  if (!order.isTest && order.fulfilmentStatus !== 'CANCELLED') {
-    return {
-      canPermanentlyDelete: false,
-      reason: `This is an active live customer order (Fulfillment Status: ${order.fulfilmentStatus}). Customer order history and delivery tracking must be preserved for customer service, delivery proof, and dispute defense. You can safely Archive this order instead.`,
-      suggestArchive: true,
-    };
-  }
-
-  // 3. Eligible for permanent delete (unpaid test/dummy orders or cancelled records with no payment liability)
+export function checkOrderDeletionEligibility(_order: Order): OrderDeletionEligibility {
   return {
     canPermanentlyDelete: true,
-    reason: `This order has no verified monetary transactions or active customer fulfillment liabilities. It is eligible for permanent removal.`,
+    reason: 'Administrator deletion is permitted for orders in any fulfilment or payment status.',
     suggestArchive: false,
   };
 }
@@ -1463,17 +1717,15 @@ export async function transitionOrderToPaid(
 }
 
 export async function getAllOrders(): Promise<Order[]> {
-  ensureDemoOrdersSeeded();
-
   if (isSupabaseConfigured()) {
     try {
       const supabase = getSupabaseAdmin();
       const { data, error } = await supabase
         .from('orders')
-        .select('*, order_items(*)')
+        .select('*, order_items(*), order_status_history(*)')
         .order('created_at', { ascending: false });
 
-      if (!error && data && data.length > 0) {
+      if (!error && Array.isArray(data)) {
         const orders = data.map(mapRowToOrder);
         orders.forEach((o) => inMemoryOrders.set(o.id, o));
         return orders;
@@ -1481,6 +1733,10 @@ export async function getAllOrders(): Promise<Order[]> {
     } catch (err) {
       console.warn('[Supabase] getAllOrders error, using memory:', err);
     }
+  }
+
+  if (process.env.LYVEN_ENABLE_DEMO_ORDERS === 'true') {
+    ensureDemoOrdersSeeded();
   }
 
   return Array.from(inMemoryOrders.values()).sort(
@@ -1707,3 +1963,254 @@ export async function getAllCustomEnquiries(): Promise<CustomDesignEnquiry[]> {
 
 // Backward compatibility export
 export { inMemoryOrders, inMemoryPayments };
+
+
+// ====================================================================
+// 5. ADMIN PORTAL 2.0 OPERATIONS (AUDIT LOGS, SETTINGS, ENQUIRIES)
+// ====================================================================
+
+const inMemoryAuditLogs: AdminAuditLog[] = [];
+let inMemoryStoreSettings: StoreSettingsData = {
+  storeName: 'LYVEN',
+  contactEmail: process.env.ADMIN_EMAIL || 'support@lyven.in',
+  supportWhatsApp: process.env.NEXT_PUBLIC_WHATSAPP_NUMBER || '+919999999999',
+  shippingFeePaise: 0,
+  freeShippingThresholdPaise: 0,
+  gstRatePercent: 5,
+  gstLegalName: 'LYVEN Apparel',
+  gstin: '',
+  invoiceFooterNote: 'Thank you for wearing your story with LYVEN.',
+};
+
+export async function recordAdminAuditLog(entry: {
+  actionType: string;
+  entityType: string;
+  entityId?: string;
+  adminId?: string;
+  metadata?: Record<string, unknown>;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const logEntry: AdminAuditLog = {
+    id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    actionType: entry.actionType,
+    entityType: entry.entityType,
+    entityId: entry.entityId,
+    adminId: entry.adminId || 'admin',
+    metadata: entry.metadata || {},
+    createdAt: now,
+  };
+  inMemoryAuditLogs.unshift(logEntry);
+  if (inMemoryAuditLogs.length > 500) {
+    inMemoryAuditLogs.length = 500;
+  }
+
+  if (isSupabaseConfigured()) {
+    try {
+      const supabase = getSupabaseAdmin();
+      await supabase.from('admin_audit_logs').insert({
+        id: logEntry.id,
+        action_type: logEntry.actionType,
+        entity_type: logEntry.entityType,
+        entity_id: logEntry.entityId || null,
+        admin_id: logEntry.adminId,
+        metadata: logEntry.metadata,
+        created_at: logEntry.createdAt,
+      });
+    } catch {
+      // Do not fail primary operation if audit log table is not yet migrated
+    }
+  }
+}
+
+export async function getAdminAuditLogs(options?: {
+  actionType?: string;
+  entityType?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: AdminAuditLog[]; total: number; page: number; limit: number; totalPages: number }> {
+  const page = Math.max(1, options?.page || 1);
+  const limit = Math.min(100, Math.max(1, options?.limit || 25));
+
+  if (isSupabaseConfigured()) {
+    try {
+      const supabase = getSupabaseAdmin();
+      let query = supabase
+        .from('admin_audit_logs')
+        .select('*', { count: 'exact' })
+        .order('created_at', { ascending: false });
+
+      if (options?.actionType && options.actionType !== 'ALL') {
+        query = query.eq('action_type', options.actionType);
+      }
+      if (options?.entityType && options.entityType !== 'ALL') {
+        query = query.eq('entity_type', options.entityType);
+      }
+      if (options?.search?.trim()) {
+        const q = options.search.trim();
+        query = query.or(`entity_id.ilike.%${q}%,action_type.ilike.%${q}%,admin_id.ilike.%${q}%`);
+      }
+
+      const from = (page - 1) * limit;
+      const to = from + limit - 1;
+      const { data, error, count } = await query.range(from, to);
+
+      if (!error && Array.isArray(data)) {
+        const total = count ?? data.length;
+        return {
+          items: data.map((r: any) => ({
+            id: r.id,
+            actionType: r.action_type,
+            entityType: r.entity_type,
+            entityId: r.entity_id || undefined,
+            adminId: r.admin_id || 'admin',
+            metadata: (r.metadata && typeof r.metadata === 'object' ? r.metadata : {}) as Record<string, unknown>,
+            createdAt: r.created_at,
+          })),
+          total,
+          page,
+          limit,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        };
+      }
+    } catch {
+      // Fall back to memory if table not migrated
+    }
+  }
+
+  let filtered = [...inMemoryAuditLogs];
+  if (options?.actionType && options.actionType !== 'ALL') {
+    filtered = filtered.filter((l) => l.actionType === options.actionType);
+  }
+  if (options?.entityType && options.entityType !== 'ALL') {
+    filtered = filtered.filter((l) => l.entityType === options.entityType);
+  }
+  if (options?.search?.trim()) {
+    const q = options.search.trim().toLowerCase();
+    filtered = filtered.filter(
+      (l) =>
+        (l.entityId || '').toLowerCase().includes(q) ||
+        l.actionType.toLowerCase().includes(q) ||
+        l.adminId.toLowerCase().includes(q)
+    );
+  }
+  const total = filtered.length;
+  return {
+    items: filtered.slice((page - 1) * limit, page * limit),
+    total,
+    page,
+    limit,
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+  };
+}
+
+export async function getStoreSettings(): Promise<StoreSettingsData> {
+  if (isSupabaseConfigured()) {
+    try {
+      const supabase = getSupabaseAdmin();
+      const { data, error } = await supabase
+        .from('store_settings')
+        .select('value')
+        .eq('key', 'general')
+        .maybeSingle();
+
+      if (!error && data?.value && typeof data.value === 'object') {
+        return { ...inMemoryStoreSettings, ...(data.value as Partial<StoreSettingsData>) };
+      }
+    } catch {
+      // Fallback to defaults
+    }
+  }
+  return { ...inMemoryStoreSettings };
+}
+
+export async function saveStoreSettings(
+  settings: StoreSettingsData,
+  updatedBy: string = 'admin'
+): Promise<StoreSettingsData> {
+  inMemoryStoreSettings = { ...settings };
+
+  if (isSupabaseConfigured()) {
+    try {
+      const supabase = getSupabaseAdmin();
+      const { error } = await supabase.from('store_settings').upsert({
+        key: 'general',
+        value: settings,
+        updated_by: updatedBy,
+        updated_at: new Date().toISOString(),
+      });
+      if (error) {
+        throw new Error(error.message);
+      }
+    } catch (err: any) {
+      throw new Error(err?.message || 'Failed to persist store settings');
+    }
+  }
+  return { ...inMemoryStoreSettings };
+}
+
+export async function updateCustomEnquiry(
+  id: string,
+  updates: { status?: CustomDesignEnquiryStatus; adminNotes?: string }
+): Promise<CustomDesignEnquiry | null> {
+  const now = new Date().toISOString();
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const payload: Record<string, unknown> = { updated_at: now };
+    if (updates.status !== undefined) payload.status = updates.status;
+    if (updates.adminNotes !== undefined) payload.admin_notes = updates.adminNotes;
+
+    let { data, error } = await supabase
+      .from('custom_design_enquiries')
+      .update(payload)
+      .eq('id', id)
+      .select('*')
+      .maybeSingle();
+
+    if (error && error.message?.includes('admin_notes')) {
+      delete payload.admin_notes;
+      const retry = await supabase
+        .from('custom_design_enquiries')
+        .update(payload)
+        .eq('id', id)
+        .select('*')
+        .maybeSingle();
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error) {
+      throw new Error(error.message);
+    }
+    if (!data) return null;
+
+    return {
+      id: data.id,
+      enquiryRef: data.enquiry_ref,
+      apparelId: data.apparel_id,
+      apparelName: data.apparel_name,
+      fabric: data.fabric,
+      description: data.description || undefined,
+      referenceFileName: data.reference_file_name || undefined,
+      referenceFileUrl: data.reference_file_url || undefined,
+      customerName: data.customer_name || undefined,
+      customerPhone: data.customer_phone || undefined,
+      whatsappUrl: data.whatsapp_url || undefined,
+      adminNotes: data.admin_notes || undefined,
+      status: data.status,
+      createdAt: data.created_at,
+      updatedAt: data.updated_at,
+    };
+  }
+
+  const mem = inMemoryEnquiries.get(id);
+  if (!mem) return null;
+  const updated: CustomDesignEnquiry = {
+    ...mem,
+    ...(updates.status !== undefined ? { status: updates.status } : {}),
+    ...(updates.adminNotes !== undefined ? { adminNotes: updates.adminNotes } : {}),
+    updatedAt: now,
+  };
+  inMemoryEnquiries.set(id, updated);
+  return updated;
+}

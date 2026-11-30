@@ -2,9 +2,11 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
 import { Heart } from 'lucide-react';
 import { useWishlistStore } from '@/lib/wishlist/store';
 import { formatPriceINR } from '@/lib/utils';
+import { isCustomerAuthenticated, savePendingAuthAction } from '@/lib/auth/customer-auth';
 import type { Product } from '@/types';
 
 interface ProductCardProps {
@@ -12,6 +14,8 @@ interface ProductCardProps {
 }
 
 export default function ProductCard({ product }: ProductCardProps) {
+  const router = useRouter();
+  const pathname = usePathname();
   const [mounted, setMounted] = useState(false);
   const isInWishlist = useWishlistStore((s) => s.isInWishlist(product.id));
   const toggleItem = useWishlistStore((s) => s.toggleItem);
@@ -27,6 +31,16 @@ export default function ProductCard({ product }: ProductCardProps) {
   const handleWishlistClick = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (!isCustomerAuthenticated()) {
+      const returnUrl = pathname || '/';
+      savePendingAuthAction({
+        type: 'ADD_TO_WISHLIST',
+        returnUrl,
+        product,
+      });
+      router.push(`/account?redirect=${encodeURIComponent(returnUrl)}`);
+      return;
+    }
     toggleItem(product);
   };
 

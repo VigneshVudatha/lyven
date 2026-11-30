@@ -2,11 +2,14 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Trash2, Minus, Plus, ShoppingBag, ArrowLeft, ArrowRight, ShieldCheck } from 'lucide-react';
 import { useCartStore } from '@/lib/cart/store';
 import { formatPriceINR } from '@/lib/utils';
+import { isCustomerAuthenticated, savePendingAuthAction } from '@/lib/auth/customer-auth';
 
 export default function CartPage() {
+  const router = useRouter();
   const [mounted, setMounted] = useState(false);
   const items = useCartStore((s) => s.items);
   const removeItem = useCartStore((s) => s.removeItem);
@@ -206,6 +209,13 @@ export default function CartPage() {
               <div className="pt-2 space-y-2.5">
                 <Link
                   href="/checkout"
+                  onClick={(e) => {
+                    if (!isCustomerAuthenticated()) {
+                      e.preventDefault();
+                      savePendingAuthAction({ type: 'CHECKOUT', returnUrl: '/checkout' });
+                      router.push('/account?redirect=%2Fcheckout');
+                    }
+                  }}
                   className="w-full inline-flex items-center justify-center gap-2 py-3.5 px-5 rounded-xl bg-[#0B0B0D] hover:bg-neutral-800 text-[#FAF8F3] font-bold text-xs uppercase tracking-wider transition-all shadow-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A45C]"
                 >
                   <span>Proceed to Checkout</span>

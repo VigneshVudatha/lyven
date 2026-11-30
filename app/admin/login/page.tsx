@@ -2,11 +2,12 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Lock, Shield, ArrowRight, AlertCircle } from 'lucide-react';
+import { Lock, ArrowRight, AlertCircle, Eye, EyeOff } from 'lucide-react';
 
 export default function AdminLoginPage() {
   const router = useRouter();
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,75 +32,88 @@ export default function AdminLoginPage() {
 
       router.push('/admin');
       router.refresh();
-    } catch (err: any) {
-      setError(err.message || 'Invalid credentials');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Invalid credentials';
+      setError(msg || 'Invalid credentials');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-black text-white flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-neutral-900/80 border border-neutral-800 rounded-3xl p-8 shadow-2xl backdrop-blur-xl">
+    <div className="min-h-screen bg-[#FAF8F3] text-[#0B0B0D] flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-white border border-neutral-200 rounded-2xl p-8 shadow-sm">
         <div className="text-center mb-8">
-          <div className="w-12 h-12 rounded-2xl bg-white text-black flex items-center justify-center mx-auto mb-4 font-mono font-black text-xl">
+          <div className="w-12 h-12 rounded-xl bg-[#0B0B0D] text-[#FAF8F3] flex items-center justify-center mx-auto mb-4 font-serif font-bold text-xl border border-[#C9A45C]/40">
             L
           </div>
-          <span className="text-[10px] font-mono uppercase tracking-[0.25em] text-neutral-400 bg-neutral-800/80 px-3 py-1 rounded-full border border-neutral-700">
+          <span className="inline-block text-[10px] font-medium uppercase tracking-[0.22em] text-[#8E6F32] bg-[#FAF8F3] px-3 py-1 rounded-full border border-[#C9A45C]/40">
             Internal Operations
           </span>
-          <h1 className="text-2xl font-black tracking-tight mt-3">LYVEN COMMAND CENTER</h1>
-          <p className="text-xs text-neutral-400 mt-1">Authenticate to access store management &amp; orders</p>
+          <h1 className="text-2xl font-serif font-semibold tracking-tight text-[#0B0B0D] mt-3">
+            LYVEN Admin Portal
+          </h1>
+          <p className="text-xs text-neutral-500 mt-1.5">
+            Sign in to manage orders, catalogue, enquiries, and store operations
+          </p>
         </div>
 
         {error && (
-          <div className="bg-red-950/60 border border-red-800/80 rounded-xl p-3.5 mb-6 flex items-center gap-2.5 text-xs text-red-300">
-            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+          <div
+            role="alert"
+            className="bg-red-50 border border-red-200 rounded-xl p-3.5 mb-6 flex items-center gap-2.5 text-xs text-red-700"
+          >
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
             <span>{error}</span>
           </div>
         )}
 
         <form onSubmit={handleLogin} className="space-y-4">
           <div>
-            <label className="block text-[11px] font-mono uppercase tracking-wider text-neutral-400 mb-2">
+            <label
+              htmlFor="admin-password"
+              className="block text-[11px] font-medium uppercase tracking-wider text-neutral-600 mb-2"
+            >
               Administrator Access Key
             </label>
             <div className="relative">
-              <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-500" />
+              <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400" />
               <input
-                type="password"
+                id="admin-password"
+                type={showPassword ? 'text' : 'password'}
                 required
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter admin password"
-                className="w-full bg-neutral-950 border border-neutral-800 rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-white transition-colors"
+                placeholder="Enter administrator password"
+                className="w-full bg-[#FAF8F3] border border-neutral-200 rounded-xl pl-10 pr-11 py-3 text-sm text-[#0B0B0D] placeholder-neutral-400 focus:outline-none focus:border-[#0B0B0D] focus:bg-white transition-colors"
               />
+              <button
+                type="button"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setShowPassword((prev) => !prev)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-[#0B0B0D] p-1"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
           </div>
 
           <button
             type="submit"
             disabled={loading || !password}
-            className="w-full py-3.5 bg-white text-black font-semibold text-xs uppercase tracking-widest rounded-xl hover:bg-neutral-200 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+            className="w-full py-3.5 bg-[#0B0B0D] text-[#FAF8F3] font-medium text-xs uppercase tracking-[0.18em] rounded-xl hover:bg-neutral-800 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
           >
             {loading ? (
               'Verifying...'
             ) : (
               <>
-                Unlock Dashboard
-                <ArrowRight className="w-4 h-4" />
+                Unlock Admin Portal
+                <ArrowRight className="w-4 h-4 text-[#C9A45C]" />
               </>
             )}
           </button>
         </form>
-
-        {process.env.NODE_ENV !== 'production' && (
-          <div className="mt-8 pt-6 border-t border-neutral-800/60 text-center">
-            <p className="text-[11px] text-neutral-500 font-mono">
-              Development key: <code className="text-neutral-400">lyvenadmin2026</code>
-            </p>
-          </div>
-        )}
       </div>
     </div>
   );

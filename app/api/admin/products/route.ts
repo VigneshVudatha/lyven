@@ -13,7 +13,8 @@ import {
   updateProduct,
   archiveProduct,
   deleteProductPermanently,
-  getVariantsForProduct,
+  getAllVariantsMap,
+  recordAdminAuditLog,
 } from '@/lib/db/repository';
 
 async function checkAdminProductsRateLimit(req: NextRequest): Promise<Response | null> {
@@ -44,18 +45,17 @@ export async function GET(req: NextRequest) {
 
   try {
     const products = await getAllProductsAdmin();
-    // Attach variants for full admin management view
-    const productsWithVariants = await Promise.all(
-      products.map(async (p) => {
-        const variants = await getVariantsForProduct(p.id);
-        const totalStock = variants.reduce((acc, v) => acc + (v.quantity || 0), 0);
-        return {
-          ...p,
-          variants,
-          totalStock,
-        };
-      })
-    );
+    // Batch-load variants in a single query (eliminates N+1)
+    const variantsMap = await getAllVariantsMap(products.map((p) => p.id));
+    const productsWithVariants = products.map((p) => {
+      const variants = variantsMap.get(p.id) || [];
+      const totalStock = variants.reduce((acc, v) => acc + (v.quantity || 0), 0);
+      return {
+        ...p,
+        variants,
+        totalStock,
+      };
+    });
 
     return NextResponse.json({
       success: true,
@@ -93,6 +93,8 @@ export async function POST(req: NextRequest) {
       fabric,
       careInstructions,
       isPublished,
+      isFeatured,
+      featured,
       images,
       variants,
     } = body;
@@ -146,8 +148,16 @@ export async function POST(req: NextRequest) {
       fabric: fabric || '240 GSM French Terry Combed Cotton',
       careInstructions,
       isPublished: isPublished !== undefined ? Boolean(isPublished) : true,
+      isFeatured: isFeatured !== undefined ? Boolean(isFeatured) : featured !== undefined ? Boolean(featured) : false,
       images: images || [],
       variants: finalVariants,
+    });
+
+    await recordAdminAuditLog({
+      actionType: 'PRODUCT_CREATED',
+      entityType: 'PRODUCT',
+      entityId: newProduct.slug,
+      metadata: { productId: newProduct.id, name: newProduct.name },
     });
 
     // Invalidate public storefront caches
@@ -187,7 +197,7 @@ export async function PATCH(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const { id, isPublished, active, ...rest } = body;
+    const { id, isPublished, active, isFeatured, featured, ...rest } = body;
 
     if (!id) {
       return NextResponse.json({ success: false, error: 'Product ID is required' }, { status: 400 });
@@ -198,8 +208,9 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Product not found' }, { status: 404 });
     }
 
-    // Support toggle active/published
+    // Support toggle active/published and featured
     const publishState = isPublished !== undefined ? Boolean(isPublished) : active !== undefined ? Boolean(active) : undefined;
+    const featuredState = isFeatured !== undefined ? Boolean(isFeatured) : featured !== undefined ? Boolean(featured) : undefined;
 
     let updatedPricePaise = rest.pricePaise;
     if (updatedPricePaise === undefined && rest.price !== undefined) {
@@ -210,6 +221,14 @@ export async function PATCH(req: NextRequest) {
       ...rest,
       pricePaise: updatedPricePaise,
       isPublished: publishState,
+      isFeatured: featuredState,
+    });
+
+    await recordAdminAuditLog({
+      actionType: 'PRODUCT_UPDATED',
+      entityType: 'PRODUCT',
+      entityId: updated?.slug || existing.slug,
+      metadata: { productId: id },
     });
 
     // Invalidate public storefront caches
@@ -292,6 +311,13 @@ export async function DELETE(req: NextRequest) {
     } catch (revalErr) {
       console.warn('[Cache Revalidation] Failed in DELETE /api/admin/products:', revalErr);
     }
+
+    await recordAdminAuditLog({
+      actionType: permanentlyDeleted ? 'PRODUCT_DELETED' : 'PRODUCT_ARCHIVED',
+      entityType: 'PRODUCT',
+      entityId: existing.slug,
+      metadata: { productId: id },
+    });
 
     return NextResponse.json({
       success: true,

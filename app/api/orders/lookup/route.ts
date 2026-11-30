@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getOrderByRef } from '@/lib/db/repository';
+import { getOrderByRef, getOrderStatusHistory } from '@/lib/db/repository';
 import { verifyOrderLookupToken, verifyMobileLast4 } from '@/lib/orders/lookup-token';
+import { buildCustomerTrackingHistory } from '@/lib/orders/tracking-lifecycle';
 import {
   extractClientIp,
   checkRateLimit,
@@ -95,7 +96,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Authorized: return order details & delivery address
+    const rawHistory = await getOrderStatusHistory(order.id);
+    const trackingHistory = buildCustomerTrackingHistory(order, rawHistory);
+
+    // Authorized: return order details & delivery address (never internal admin notes)
     return NextResponse.json({
       success: true,
       data: {
@@ -121,6 +125,10 @@ export async function POST(req: NextRequest) {
         paymentStatus: order.paymentStatus,
         fulfilmentStatus: order.fulfilmentStatus,
         createdAt: order.createdAt,
+        dispatchedAt: order.dispatchedAt,
+        deliveredAt: order.deliveredAt,
+        trackingNote: order.trackingNote,
+        trackingHistory,
         customer: {
           fullName: order.customer.fullName,
           houseFlat: order.customer.houseFlat,

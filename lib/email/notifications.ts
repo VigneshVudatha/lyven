@@ -1,5 +1,44 @@
 import type { Order } from '@/types';
 
+const STATUS_COPY: Record<string, { label: string; description: string }> = {
+  CONFIRMED: {
+    label: 'Order Confirmed',
+    description: 'Your order has been received and confirmed by LYVEN.',
+  },
+  PROCESSING: {
+    label: 'Packing & Quality Check',
+    description: 'Your garment is undergoing quality inspection and luxury packaging.',
+  },
+  READY_FOR_DISPATCH: {
+    label: 'Ready for Dispatch',
+    description: 'Your parcel is packed and awaiting courier pickup.',
+  },
+  SHIPPED: {
+    label: 'Dispatched',
+    description: 'Your order has left our facility and is on its way.',
+  },
+  OUT_FOR_DELIVERY: {
+    label: 'Out for Delivery',
+    description: 'Your parcel is out for delivery with our courier partner.',
+  },
+  DELIVERED: {
+    label: 'Delivered',
+    description: 'Your parcel has been delivered.',
+  },
+  CANCELLED: {
+    label: 'Cancelled',
+    description: 'This order has been cancelled.',
+  },
+  FAILED_DELIVERY: {
+    label: 'Delivery Attempt Unsuccessful',
+    description: 'A delivery attempt was unsuccessful; our courier partner or support team will follow up.',
+  },
+  RETURNED: {
+    label: 'Returned',
+    description: 'This shipment has been returned.',
+  },
+};
+
 function formatINR(paise: number): string {
   const rupees = paise / 100;
   return `₹${rupees.toLocaleString('en-IN')}`;
@@ -447,7 +486,12 @@ export async function sendOrderStatusUpdateNotification(
   });
 
   if (order.customer.email) {
-    const customerSubject = `Shipment Update: Your LYVEN Order ${order.orderRef} is ${newStatus}`;
+    const copy = STATUS_COPY[newStatus];
+    const statusLabel = copy ? copy.label : newStatus;
+    const statusDescription = copy
+      ? copy.description
+      : `Your order is now marked as ${newStatus}.`;
+    const customerSubject = `Shipment Update: Your LYVEN Order ${order.orderRef} — ${statusLabel}`;
     const customerHtml = `
       <!DOCTYPE html>
       <html>
@@ -459,10 +503,11 @@ export async function sendOrderStatusUpdateNotification(
               <div style="font-size: 10px; font-family: monospace; letter-spacing: 0.25em; color: #C9A45C; margin-top: 4px;">WEAR YOUR STORY</div>
             </div>
             <div style="padding: 32px 24px;">
-              <h1 style="font-size: 20px; font-weight: 800; color: #0B0B0D; margin: 0 0 8px;">Order Status: ${newStatus}</h1>
-              <p style="font-size: 14px; color: #555; line-height: 1.6; margin: 0 0 20px;">
-                Hi <strong>${order.customer.fullName}</strong>, your order <strong>${order.orderRef}</strong> is now marked as <strong>${newStatus}</strong>.
+              <h1 style="font-size: 20px; font-weight: 800; color: #0B0B0D; margin: 0 0 8px;">${statusLabel}</h1>
+              <p style="font-size: 14px; color: #555; line-height: 1.6; margin: 0 0 16px;">
+                Hi <strong>${order.customer.fullName}</strong>, ${statusDescription} (Order <strong>${order.orderRef}</strong>).
               </p>
+              ${order.trackingNote ? `<p style="font-size: 13px; color: #0B0B0D; background-color: #F6EEDF; border: 1px solid #C9A45C; border-radius: 10px; padding: 12px 14px; margin: 0 0 20px;"><strong>Update:</strong> ${order.trackingNote}</p>` : ''}
               ${order.trackingId || order.courierName ? `
                 <div style="background-color: #F8F7F3; border: 1px solid #EAE7DF; border-radius: 12px; padding: 18px; margin-bottom: 24px; font-size: 13px; line-height: 1.6;">
                   ${order.courierName ? `<strong>Courier Partner:</strong> ${order.courierName}<br/>` : ''}

@@ -4,6 +4,7 @@ import './globals.css';
 import Header from '@/components/layout/Header';
 import Footer from '@/components/layout/Footer';
 import WhatsAppConciergeFloat from '@/components/layout/WhatsAppConciergeFloat';
+import CustomerAuthSync from '@/components/auth/CustomerAuthSync';
 
 const inter = Inter({
   subsets: ['latin'],
@@ -63,6 +64,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} ${cormorant.variable}`}>
       <body className="min-h-screen flex flex-col bg-[#FAF8F3] text-[#0B0B0D] font-sans antialiased selection:bg-[#C9A45C] selection:text-[#0B0B0D]">
+        <CustomerAuthSync />
         <Header />
         <main className="flex-1">{children}</main>
         <Footer />

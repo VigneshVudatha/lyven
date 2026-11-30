@@ -1,97 +1,169 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import {
-  Search,
-  Filter,
-  CheckCircle2,
-  Clock,
-  Truck,
-  Package,
-  XCircle,
-  ExternalLink,
-  ChevronRight,
+  Download,
   RefreshCw,
-  MapPin,
-  Phone,
-  Mail,
-  Shield,
-  Trash2,
-  AlertTriangle,
+  FileText,
   Archive,
-  Check,
-  MoreVertical,
-  Eye,
   RotateCcw,
-  ShieldAlert,
+  Trash2,
+  FlaskConical,
+  Eye,
+  ExternalLink,
 } from 'lucide-react';
 import { formatINR } from '@/lib/utils';
 import type { Order, FulfilmentStatus, PaymentStatus } from '@/types';
+import {
+  ALL_FULFILMENT_STATUSES,
+  ALLOWED_FULFILMENT_TRANSITIONS,
+  FULFILMENT_STATUS_LABELS,
+  validateTrackingUrl,
+} from '@/lib/orders/tracking-lifecycle';
+import TaxInvoiceModal from '@/components/orders/TaxInvoiceModal';
+import {
+  AdminPageHeader,
+  AdminCard,
+  AdminTable,
+  AdminModal,
+  AdminConfirmDialog,
+  AdminSearch,
+  AdminFilter,
+  AdminPagination,
+  StatusBadge,
+  LoadingState,
+  EmptyState,
+  ErrorState,
+} from '@/components/admin/AdminUI';
+import { useAdminToast } from '@/components/admin/AdminToast';
+
+function toLocalDateTimeInput(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 export default function AdminOrdersPage() {
   const router = useRouter();
+  const { showToast } = useAdminToast();
+
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Filters & Pagination
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [fulfilmentFilter, setFulfilmentFilter] = useState('ALL');
+  const [paymentFilter, setPaymentFilter] = useState('ALL');
+  const [methodFilter, setMethodFilter] = useState('ALL');
+  const [archivedTab, setArchivedTab] = useState<'false' | 'true'>('false');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [sortBy, setSortBy] = useState<'createdAt' | 'totalPaise'>('createdAt');
+  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+
+  // Modals
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
 
-  // Active three-dot row menu state
-  const [activeMenuOrderId, setActiveMenuOrderId] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    destructive?: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
-  // Deletion & Archival modal state
-  const [deleteModalOrder, setDeleteModalOrder] = useState<Order | null>(null);
-  const [deletingOrder, setDeletingOrder] = useState(false);
-
-  // Edit fields for selected order
+  // Order Edit State
   const [editStatus, setEditStatus] = useState<FulfilmentStatus>('CONFIRMED');
   const [editPaymentStatus, setEditPaymentStatus] = useState<PaymentStatus>('PENDING');
   const [editCourier, setEditCourier] = useState('');
   const [editTrackingId, setEditTrackingId] = useState('');
   const [editTrackingUrl, setEditTrackingUrl] = useState('');
+  const [editTrackingNote, setEditTrackingNote] = useState('');
+  const [editDispatchedAt, setEditDispatchedAt] = useState('');
+  const [editDeliveredAt, setEditDeliveredAt] = useState('');
   const [editNotes, setEditNotes] = useState('');
+  const [saving, setSaving] = useState(false);
 
-  const fetchOrders = async () => {
+  const buildQuery = useCallback(
+    (extra?: Record<string, string>) => {
+      const p = new URLSearchParams({
+        page: String(page),
+        limit: '20',
+        archived: archivedTab,
+        fulfilmentStatus: fulfilmentFilter,
+        paymentStatus: paymentFilter,
+        paymentMethod: methodFilter,
+        sortBy,
+        sortDir,
+      });
+      if (search.trim()) p.set('search', search.trim());
+      if (dateFrom) p.set('dateFrom', dateFrom);
+      if (dateTo) p.set('dateTo', dateTo);
+      if (extra) {
+        Object.entries(extra).forEach(([k, v]) => p.set(k, v));
+      }
+      return p.toString();
+    },
+    [page, archivedTab, fulfilmentFilter, paymentFilter, methodFilter, sortBy, sortDir, search, dateFrom, dateTo]
+  );
+
+  const fetchOrders = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/orders');
+      setError(null);
+      const res = await fetch(`/api/admin/orders?${buildQuery()}`);
       if (res.status === 401) {
         router.push('/admin/login');
         return;
       }
       const data = await res.json();
-      if (data.success) {
-        setOrders(data.data.orders);
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to load orders');
       }
-    } catch (err) {
-      console.error(err);
+      setOrders(data.data.orders || []);
+      setTotal(data.data.pagination?.total || 0);
+      setTotalPages(data.data.pagination?.totalPages || 1);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to fetch orders');
     } finally {
       setLoading(false);
     }
-  };
+  }, [buildQuery, router]);
 
   useEffect(() => {
     fetchOrders();
-  }, []);
+  }, [fetchOrders]);
 
-  const openOrderDrawer = (order: Order) => {
+  const openOrderModal = (order: Order) => {
     setSelectedOrder(order);
     setEditStatus(order.fulfilmentStatus);
     setEditPaymentStatus(order.paymentStatus);
     setEditCourier(order.courierName || '');
     setEditTrackingId(order.trackingId || '');
     setEditTrackingUrl(order.trackingUrl || '');
+    setEditTrackingNote(order.trackingNote || '');
+    setEditDispatchedAt(toLocalDateTimeInput(order.dispatchedAt));
+    setEditDeliveredAt(toLocalDateTimeInput(order.deliveredAt));
     setEditNotes(order.notes || '');
-    setActiveMenuOrderId(null);
   };
 
-  const handleSaveOrder = async () => {
+  const executeOrderSave = async () => {
     if (!selectedOrder) return;
-    setSaving(true);
-    setActionMsg(null);
+    const urlCheck = validateTrackingUrl(editTrackingUrl);
+    if (!urlCheck.valid) {
+      showToast(urlCheck.error || 'Invalid tracking URL', 'error');
+      return;
+    }
 
+    setSaving(true);
     try {
       const res = await fetch('/api/admin/orders', {
         method: 'PATCH',
@@ -102,865 +174,724 @@ export default function AdminOrdersPage() {
           paymentStatus: editPaymentStatus,
           courierName: editCourier,
           trackingId: editTrackingId,
-          trackingUrl: editTrackingUrl,
+          trackingUrl: urlCheck.normalized ?? '',
+          trackingNote: editTrackingNote,
+          dispatchedAt: editDispatchedAt ? new Date(editDispatchedAt).toISOString() : undefined,
+          deliveredAt: editDeliveredAt ? new Date(editDeliveredAt).toISOString() : undefined,
           notes: editNotes,
         }),
       });
-
       const data = await res.json();
-      if (res.ok && data.success) {
-        setActionMsg({ type: 'success', text: `Order ${selectedOrder.orderRef} updated successfully` });
-        await fetchOrders();
-        setSelectedOrder((prev) =>
-          prev
-            ? {
-                ...prev,
-                fulfilmentStatus: editStatus,
-                paymentStatus: editPaymentStatus,
-                courierName: editCourier,
-                trackingId: editTrackingId,
-                trackingUrl: editTrackingUrl,
-                notes: editNotes,
-              }
-            : null
-        );
-      } else {
-        setActionMsg({ type: 'error', text: data.error || 'Failed to update order' });
+      if (!res.ok || !data.success) {
+        showToast(data.error || 'Failed to update order', 'error');
+        return;
       }
-    } catch (err: any) {
-      setActionMsg({ type: 'error', text: err?.message || 'Update failed' });
+      showToast(`Order ${selectedOrder.orderRef} updated.`, 'success');
+      if (data.data) setSelectedOrder(data.data);
+      fetchOrders();
+    } catch {
+      showToast('Network error updating order', 'error');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleArchiveOrder = async (orderId: string, archive: boolean) => {
-    setActionMsg(null);
-    setActiveMenuOrderId(null);
-    try {
-      const res = await fetch('/api/admin/orders', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderId, isArchived: archive }),
+  const handleSaveClick = () => {
+    if (!selectedOrder) return;
+    const isCritical =
+      (editStatus === 'CANCELLED' || editStatus === 'RETURNED') &&
+      editStatus !== selectedOrder.fulfilmentStatus;
+    if (isCritical) {
+      setConfirmAction({
+        title: `Confirm ${FULFILMENT_STATUS_LABELS[editStatus]}`,
+        message: `Are you sure you want to mark order ${selectedOrder.orderRef} as ${FULFILMENT_STATUS_LABELS[editStatus]}? This is a terminal status.`,
+        confirmLabel: `Mark as ${FULFILMENT_STATUS_LABELS[editStatus]}`,
+        destructive: true,
+        onConfirm: executeOrderSave,
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setActionMsg({
-          type: 'success',
-          text: archive
-            ? `Order safely archived. It is now hidden from active order lists.`
-            : `Order successfully restored to active orders.`,
-        });
-        await fetchOrders();
-        if (selectedOrder && selectedOrder.id === orderId) {
-          setSelectedOrder((prev) => (prev ? { ...prev, isArchived: archive } : null));
-        }
-        if (deleteModalOrder && deleteModalOrder.id === orderId) {
-          setDeleteModalOrder(null);
-        }
-      } else {
-        setActionMsg({ type: 'error', text: data.error || 'Failed to update archive status' });
-      }
-    } catch (err: any) {
-      setActionMsg({ type: 'error', text: err?.message || 'Failed to update archive status' });
+      return;
     }
+    executeOrderSave();
   };
 
-  const handleToggleTestTag = async (orderId: string, isTest: boolean) => {
-    setActionMsg(null);
-    try {
-      const res = await fetch('/api/admin/orders', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderId, isTest }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setActionMsg({
-          type: 'success',
-          text: isTest
-            ? `Order marked as Test Order.`
-            : `Order untagged. Protected as a Live Customer Order.`,
+  const handleArchiveToggle = (order: Order, archive: boolean) => {
+    setConfirmAction({
+      title: archive ? 'Archive Order' : 'Restore Order',
+      message: archive
+        ? `Archive ${order.orderRef}? All financial and tracking history will remain preserved.`
+        : `Restore ${order.orderRef} to the active orders list?`,
+      confirmLabel: archive ? 'Archive Order' : 'Restore Order',
+      onConfirm: async () => {
+        const res = await fetch('/api/admin/orders', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ orderId: order.id, isArchived: archive }),
         });
-        await fetchOrders();
-        if (selectedOrder && selectedOrder.id === orderId) {
-          setSelectedOrder((prev) => (prev ? { ...prev, isTest } : null));
+        const data = await res.json();
+        if (res.ok && data.success) {
+          showToast(data.message || 'Updated archive status', 'success');
+          fetchOrders();
+        } else {
+          showToast(data.error || 'Archive update failed', 'error');
         }
-      } else {
-        setActionMsg({ type: 'error', text: data.error || 'Failed to toggle test tag' });
-      }
-    } catch (err: any) {
-      setActionMsg({ type: 'error', text: err?.message || 'Failed to toggle test tag' });
-    }
+      },
+    });
   };
 
-  const handleDeleteOrder = async (orderId: string, hardDelete: boolean) => {
-    setDeletingOrder(true);
-    setActionMsg(null);
-    try {
-      const res = await fetch(`/api/admin/orders?orderId=${encodeURIComponent(orderId)}&hardDelete=${hardDelete}`, {
-        method: 'DELETE',
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setActionMsg({
-          type: 'success',
-          text: data.message,
-        });
-        setDeleteModalOrder(null);
-        if (selectedOrder && selectedOrder.id === orderId) {
-          setSelectedOrder(null);
-        }
-        await fetchOrders();
-      } else {
-        setActionMsg({
-          type: 'error',
-          text: data.error || 'Delete request could not be completed.',
-        });
-      }
-    } catch (err: any) {
-      setActionMsg({ type: 'error', text: err?.message || 'Delete operation error' });
-    } finally {
-      setDeletingOrder(false);
-    }
-  };
-
-  // Filter orders according to search and active tab
-  const filteredOrders = orders.filter((o) => {
-    const matchesSearch =
-      o.orderRef.toLowerCase().includes(search.toLowerCase()) ||
-      o.customer.fullName.toLowerCase().includes(search.toLowerCase()) ||
-      o.customer.mobile.includes(search) ||
-      o.customer.city.toLowerCase().includes(search.toLowerCase());
-
-    let matchesStatus = false;
-    if (statusFilter === 'ARCHIVED') {
-      matchesStatus = Boolean(o.isArchived);
+  const handleTestTagToggle = async (order: Order) => {
+    const res = await fetch('/api/admin/orders', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderId: order.id, isTest: !order.isTest }),
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(
+        !order.isTest ? `${order.orderRef} marked as Test Order.` : `${order.orderRef} unmarked as Test Order.`,
+        'success'
+      );
+      fetchOrders();
     } else {
-      // Archived orders disappear from all active order lists
-      if (o.isArchived) return false;
-
-      if (statusFilter === 'ALL') {
-        matchesStatus = true;
-      } else if (statusFilter === 'LIVE ORDERS') {
-        matchesStatus = !o.isTest;
-      } else if (statusFilter === 'TEST ORDERS') {
-        matchesStatus = Boolean(o.isTest);
-      } else {
-        matchesStatus = o.fulfilmentStatus === statusFilter;
-      }
+      showToast(data.error || 'Failed to update test flag', 'error');
     }
+  };
 
-    return matchesSearch && matchesStatus;
-  });
+  const handleDeleteOrder = (order: Order) => {
+    setConfirmAction({
+      title: `Permanently Delete ${order.orderRef}`,
+      message: order.isTest
+        ? `Permanently delete test order ${order.orderRef} (${FULFILMENT_STATUS_LABELS[order.fulfilmentStatus]}) from the LYVEN database? Deducted test stock will be restored once. This does not reverse any Razorpay transaction.`
+        : `Permanently delete order ${order.orderRef} (${FULFILMENT_STATUS_LABELS[order.fulfilmentStatus]}) and all its dependent LYVEN database records? This action cannot be undone, does not restore stock, and does NOT reverse or refund any Razorpay transaction.`,
+      confirmLabel: 'Delete Order',
+      destructive: true,
+      onConfirm: async () => {
+        const res = await fetch(`/api/admin/orders?orderId=${encodeURIComponent(order.id)}&hardDelete=true`, {
+          method: 'DELETE',
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          showToast(data.message || `Order ${order.orderRef} deleted.`, 'success');
+          if (selectedOrder?.id === order.id) setSelectedOrder(null);
+          await fetchOrders();
+          router.refresh();
+        } else {
+          showToast(data.error || 'Failed to delete order', 'error');
+        }
+      },
+    });
+  };
 
-  const activeOrders = orders.filter((o) => !o.isArchived);
-  const archivedOrders = orders.filter((o) => o.isArchived);
-  const testOrderCount = activeOrders.filter((o) => o.isTest).length;
-  const liveOrderCount = activeOrders.length - testOrderCount;
+  const clearFilters = () => {
+    setSearch('');
+    setFulfilmentFilter('ALL');
+    setPaymentFilter('ALL');
+    setMethodFilter('ALL');
+    setDateFrom('');
+    setDateTo('');
+    setPage(1);
+  };
+
+  const allowedNextStatuses = selectedOrder
+    ? Array.from(
+        new Set<FulfilmentStatus>([
+          selectedOrder.fulfilmentStatus,
+          ...(ALLOWED_FULFILMENT_TRANSITIONS[selectedOrder.fulfilmentStatus] || []),
+        ])
+      )
+    : ALL_FULFILMENT_STATUSES;
+
+  if (loading) return <LoadingState label="Loading orders..." />;
+  if (error && orders.length === 0) return <ErrorState message={error} onRetry={fetchOrders} />;
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
-      {/* Page Title & Counters */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <span className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C9A45C]">
-            Fulfillment Center
-          </span>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Order Management</h1>
-        </div>
+    <div className="space-y-6">
+      <AdminPageHeader
+        eyebrow="Orders & Fulfilment"
+        title="Order Operations"
+        description="Search, filter, update 9-stage tracking, issue Razorpay refunds, and export records."
+        actions={
+          <>
+            <a
+              href={`/api/admin/orders?${buildQuery({ format: 'csv' })}`}
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-white border border-neutral-200 rounded-xl text-xs font-medium text-[#0B0B0D] hover:border-[#0B0B0D]"
+            >
+              <Download className="w-3.5 h-3.5 text-[#8E6F32]" />
+              Export CSV
+            </a>
+            <button
+              type="button"
+              onClick={fetchOrders}
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#0B0B0D] text-[#FAF8F3] rounded-xl text-xs font-medium hover:bg-neutral-800"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-[#C9A45C]" />
+              Refresh
+            </button>
+          </>
+        }
+      />
 
-        <div className="flex items-center gap-3">
-          <div className="text-xs font-mono text-neutral-400 hidden sm:flex items-center gap-2 px-3 py-1.5 bg-neutral-900 border border-neutral-800 rounded-xl">
-            <span className="inline-block w-2 h-2 rounded-full bg-emerald-500"></span>
-            <span>{liveOrderCount} Live</span>
-            <span className="text-neutral-600">|</span>
-            <span className="inline-block w-2 h-2 rounded-full bg-amber-500"></span>
-            <span>{testOrderCount} Test</span>
-            <span className="text-neutral-600">|</span>
-            <span className="inline-block w-2 h-2 rounded-full bg-neutral-500"></span>
-            <span>{archivedOrders.length} Archived</span>
+      {/* Tabs & Filters */}
+      <AdminCard className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex rounded-xl border border-neutral-200 p-1 bg-[#FAF8F3]">
+            {[
+              { value: 'false' as const, label: 'Active Orders' },
+              { value: 'true' as const, label: 'Archived' },
+            ].map((tab) => (
+              <button
+                key={tab.value}
+                type="button"
+                onClick={() => {
+                  setArchivedTab(tab.value);
+                  setPage(1);
+                }}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                  archivedTab === tab.value
+                    ? 'bg-[#0B0B0D] text-[#FAF8F3]'
+                    : 'text-neutral-600 hover:text-[#0B0B0D]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
 
           <button
-            onClick={fetchOrders}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-neutral-900 border border-neutral-800 rounded-xl text-xs uppercase tracking-wider text-neutral-300 hover:text-white transition-colors"
+            type="button"
+            onClick={clearFilters}
+            className="text-xs text-neutral-500 hover:text-[#0B0B0D] underline"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Reload Orders
+            Clear Filters
           </button>
         </div>
-      </div>
 
-      {/* Action Notification Message */}
-      {actionMsg && (
-        <div
-          className={`p-4 rounded-xl border text-xs font-mono flex items-center justify-between animate-fadeIn ${
-            actionMsg.type === 'success'
-              ? 'bg-emerald-950/60 border-emerald-800 text-emerald-200'
-              : 'bg-red-950/60 border-red-800 text-red-200'
-          }`}
-        >
-          <span>{actionMsg.text}</span>
-          <button
-            onClick={() => setActionMsg(null)}
-            className="text-white/80 hover:text-white uppercase font-bold text-[10px] ml-4 hover:underline"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {/* Filter and Search Bar */}
-      <div className="flex flex-col md:flex-row gap-4 items-stretch md:items-center justify-between">
-        {/* Search */}
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-500" />
-          <input
-            type="text"
+        <div className="flex flex-wrap items-end gap-3">
+          <AdminSearch
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by Order Ref, Customer, Phone, City..."
-            className="w-full bg-neutral-900 border border-neutral-800 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-white transition-colors"
+            onChange={(val) => {
+              setSearch(val);
+              setPage(1);
+            }}
+            placeholder="Search order ref, name, mobile, email, AWB..."
+            label="Search orders"
+          />
+
+          <AdminFilter
+            label="Fulfilment"
+            value={fulfilmentFilter}
+            onChange={(v) => {
+              setFulfilmentFilter(v);
+              setPage(1);
+            }}
+            options={[
+              { value: 'ALL', label: 'All Statuses' },
+              ...ALL_FULFILMENT_STATUSES.map((s) => ({
+                value: s,
+                label: FULFILMENT_STATUS_LABELS[s],
+              })),
+            ]}
+          />
+
+          <AdminFilter
+            label="Payment"
+            value={paymentFilter}
+            onChange={(v) => {
+              setPaymentFilter(v);
+              setPage(1);
+            }}
+            options={[
+              { value: 'ALL', label: 'All Payments' },
+              { value: 'PAID', label: 'Paid' },
+              { value: 'PENDING', label: 'Pending' },
+              { value: 'FAILED', label: 'Failed' },
+              { value: 'REFUNDED', label: 'Refunded' },
+            ]}
+          />
+
+          <AdminFilter
+            label="Method"
+            value={methodFilter}
+            onChange={(v) => {
+              setMethodFilter(v);
+              setPage(1);
+            }}
+            options={[
+              { value: 'ALL', label: 'All Methods' },
+              { value: 'ONLINE', label: 'Online' },
+              { value: 'COD', label: 'COD' },
+            ]}
+          />
+
+          <AdminFilter
+            label="Sort"
+            value={`${sortBy}:${sortDir}`}
+            onChange={(v) => {
+              const [sb, sd] = v.split(':') as ['createdAt' | 'totalPaise', 'desc' | 'asc'];
+              setSortBy(sb);
+              setSortDir(sd);
+              setPage(1);
+            }}
+            options={[
+              { value: 'createdAt:desc', label: 'Newest First' },
+              { value: 'createdAt:asc', label: 'Oldest First' },
+              { value: 'totalPaise:desc', label: 'Highest Value' },
+              { value: 'totalPaise:asc', label: 'Lowest Value' },
+            ]}
           />
         </div>
 
-        {/* Status Filters including ARCHIVED */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-2 md:pb-0">
-          {[
-            'ALL',
-            'LIVE ORDERS',
-            'TEST ORDERS',
-            'CONFIRMED',
-            'PROCESSING',
-            'SHIPPED',
-            'DELIVERED',
-            'CANCELLED',
-            'ARCHIVED',
-          ].map((st) => (
-            <button
-              key={st}
-              onClick={() => {
-                setStatusFilter(st);
-                setActiveMenuOrderId(null);
+        <div className="flex flex-wrap items-end gap-3 pt-1">
+          <div>
+            <label className="block text-[10px] font-medium uppercase tracking-wider text-neutral-500 mb-1">
+              From Date
+            </label>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setPage(1);
               }}
-              className={`px-3 py-1.5 rounded-lg text-[11px] font-mono uppercase tracking-wider whitespace-nowrap transition-colors ${
-                statusFilter === st
-                  ? 'bg-white text-black font-bold'
-                  : 'bg-neutral-900 text-neutral-400 hover:text-white border border-neutral-800'
-              }`}
-            >
-              {st === 'ARCHIVED'
-                ? `ARCHIVED (${archivedOrders.length})`
-                : st === 'TEST ORDERS'
-                ? `TEST (${testOrderCount})`
-                : st}
-            </button>
-          ))}
+              className="bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-[#0B0B0D]"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-medium uppercase tracking-wider text-neutral-500 mb-1">
+              To Date
+            </label>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setPage(1);
+              }}
+              className="bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-[#0B0B0D]"
+            />
+          </div>
         </div>
-      </div>
+      </AdminCard>
 
-      {/* Main Table */}
-      <div className="bg-neutral-900/60 border border-neutral-800 rounded-2xl overflow-hidden">
-        <div className="overflow-x-auto min-h-[300px]">
+      {/* Orders Table */}
+      {orders.length === 0 ? (
+        <EmptyState
+          title="No orders match your filters"
+          description="Try clearing search or date filters, or check the Archived tab."
+        />
+      ) : (
+        <AdminTable>
           <table className="w-full text-left text-xs">
-            <thead className="bg-neutral-900/80 text-neutral-400 font-mono uppercase text-[10px] tracking-wider border-b border-neutral-800">
+            <thead className="bg-[#FAF8F3] text-neutral-500 uppercase text-[10px] tracking-wider border-b border-neutral-200">
               <tr>
-                <th className="py-3 px-6">Reference &amp; Type</th>
-                <th className="py-3 px-6">Customer</th>
-                <th className="py-3 px-6">Items &amp; Quantities</th>
-                <th className="py-3 px-6">Total Amount</th>
-                <th className="py-3 px-6">Payment Mode</th>
-                <th className="py-3 px-6">Dispatch State</th>
-                <th className="py-3 px-6 text-right">Actions</th>
+                <th className="py-3 px-4">Order</th>
+                <th className="py-3 px-4">Customer</th>
+                <th className="py-3 px-4">Items &amp; Total</th>
+                <th className="py-3 px-4">Payment</th>
+                <th className="py-3 px-4">Fulfilment</th>
+                <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-neutral-800/60">
-              {filteredOrders.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-12 text-center text-neutral-500 text-xs font-mono">
-                    {statusFilter === 'ARCHIVED'
-                      ? 'No archived orders found.'
-                      : 'No orders match your filter criteria.'}
+            <tbody className="divide-y divide-neutral-100">
+              {orders.map((order) => (
+                <tr key={order.id} className="hover:bg-[#FAF8F3]/60 transition-colors">
+                  <td className="py-3.5 px-4">
+                    <div className="font-mono font-semibold text-[#0B0B0D] flex items-center gap-1.5">
+                      {order.orderRef}
+                      {order.isTest && (
+                        <span className="px-1.5 py-0.5 text-[9px] rounded bg-amber-100 text-amber-900 font-sans">
+                          TEST
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-neutral-500 mt-0.5">
+                      {new Date(order.createdAt).toLocaleDateString('en-IN', {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </div>
+                  </td>
+
+                  <td className="py-3.5 px-4">
+                    <div className="font-medium text-[#0B0B0D]">{order.customer.fullName}</div>
+                    <div className="text-[11px] text-neutral-500">{order.customer.mobile}</div>
+                  </td>
+
+                  <td className="py-3.5 px-4">
+                    <div className="font-mono font-semibold text-[#0B0B0D]">{formatINR(order.totalPaise)}</div>
+                    <div className="text-[11px] text-neutral-500">
+                      {order.items.reduce((s, i) => s + i.quantity, 0)} item(s)
+                    </div>
+                  </td>
+
+                  <td className="py-3.5 px-4">
+                    <div className="flex flex-col gap-1 items-start">
+                      <StatusBadge status={order.paymentStatus} />
+                      <span className="text-[10px] text-neutral-500">{order.paymentMethod}</span>
+                    </div>
+                  </td>
+
+                  <td className="py-3.5 px-4">
+                    <StatusBadge
+                      status={order.fulfilmentStatus}
+                      label={FULFILMENT_STATUS_LABELS[order.fulfilmentStatus]}
+                    />
+                  </td>
+
+                  <td className="py-3.5 px-4">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openOrderModal(order)}
+                        aria-label={`Inspect order ${order.orderRef}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0B0B0D] text-[#FAF8F3] text-[11px] hover:bg-neutral-800"
+                      >
+                        <Eye className="w-3 h-3 text-[#C9A45C]" />
+                        Manage
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setInvoiceOrder(order)}
+                        aria-label={`Invoice for ${order.orderRef}`}
+                        title="View Tax Invoice"
+                        className="p-1.5 rounded-lg border border-neutral-200 text-neutral-600 hover:text-[#0B0B0D] hover:border-[#0B0B0D]"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleArchiveToggle(order, !order.isArchived)}
+                        aria-label={order.isArchived ? `Restore ${order.orderRef}` : `Archive ${order.orderRef}`}
+                        title={order.isArchived ? 'Restore Order' : 'Archive Order'}
+                        className="p-1.5 rounded-lg border border-neutral-200 text-neutral-600 hover:text-[#0B0B0D] hover:border-[#0B0B0D]"
+                      >
+                        {order.isArchived ? <RotateCcw className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteOrder(order)}
+                        aria-label={`Delete order ${order.orderRef}`}
+                        title="Delete Order"
+                        className="p-1.5 rounded-lg border border-neutral-200 text-neutral-600 hover:text-red-700 hover:border-red-300"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </td>
                 </tr>
-              ) : (
-                filteredOrders.map((order) => (
-                  <tr
-                    key={order.id}
-                    onClick={() => openOrderDrawer(order)}
-                    className="hover:bg-neutral-800/40 cursor-pointer transition-colors"
-                  >
-                    <td className="py-4 px-6 font-mono font-bold text-white">
-                      <div className="flex items-center gap-2">
-                        <span>{order.orderRef}</span>
-                        {order.isArchived && (
-                          <span className="text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-neutral-800 text-neutral-300 border border-neutral-700">
-                            Archived
-                          </span>
-                        )}
-                        {order.isTest ? (
-                          <span className="text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                            Test Order
-                          </span>
-                        ) : (
-                          <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">
-                            Live
-                          </span>
-                        )}
-                      </div>
-                      <span className="block text-[10px] text-neutral-500 font-normal mt-0.5">
-                        {new Date(order.createdAt).toLocaleDateString('en-IN', {
-                          month: 'short',
-                          day: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    </td>
-                    <td className="py-4 px-6">
-                      <p className="font-semibold text-white">{order.customer.fullName}</p>
-                      <p className="text-[11px] text-neutral-400">{order.customer.mobile}</p>
-                    </td>
-                    <td className="py-4 px-6">
-                      {order.items.map((item, idx) => (
-                        <div key={idx} className="text-[11px] text-neutral-300">
-                          {item.quantity}&times; {item.name} ({item.size})
-                        </div>
-                      ))}
-                    </td>
-                    <td className="py-4 px-6 font-mono font-bold">{formatINR(order.totalPaise)}</td>
-                    <td className="py-4 px-6">
-                      <span
-                        className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded-full ${
-                          order.paymentStatus === 'PAID'
-                            ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                            : 'bg-amber-950 text-amber-300 border border-amber-800'
-                        }`}
-                      >
-                        {order.paymentMethod} &bull; {order.paymentStatus}
-                      </span>
-                    </td>
-                    <td className="py-4 px-6">
-                      <span
-                        className={`text-[10px] font-mono uppercase px-2.5 py-0.5 rounded-full ${
-                          order.fulfilmentStatus === 'DELIVERED'
-                            ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                            : order.fulfilmentStatus === 'SHIPPED'
-                            ? 'bg-blue-950 text-blue-300 border border-blue-800'
-                            : order.fulfilmentStatus === 'PROCESSING'
-                            ? 'bg-purple-950 text-purple-300 border border-purple-800'
-                            : order.fulfilmentStatus === 'CANCELLED'
-                            ? 'bg-red-950 text-red-300 border border-red-800'
-                            : 'bg-neutral-800 text-neutral-300'
-                        }`}
-                      >
-                        {order.fulfilmentStatus}
-                      </span>
-                    </td>
-
-                    {/* Three-Dot Actions Menu */}
-                    <td className="py-4 px-6 text-right relative">
-                      <div className="inline-block text-left" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setActiveMenuOrderId((prev) => (prev === order.id ? null : order.id))
-                          }
-                          aria-label={`Actions for order ${order.orderRef}`}
-                          className="w-8 h-8 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-400 hover:text-white inline-flex items-center justify-center transition-colors"
-                        >
-                          <MoreVertical className="w-4 h-4" />
-                        </button>
-
-                        {activeMenuOrderId === order.id && (
-                          <>
-                            {/* Backdrop to close on outside click */}
-                            <div
-                              className="fixed inset-0 z-20"
-                              onClick={() => setActiveMenuOrderId(null)}
-                            />
-
-                            <div className="absolute right-6 mt-1 z-30 w-44 bg-[#0B0B0D] border border-neutral-800 rounded-xl shadow-2xl py-1 text-left animate-fadeIn">
-                              <button
-                                type="button"
-                                onClick={() => openOrderDrawer(order)}
-                                className="w-full px-3.5 py-2 text-xs text-neutral-200 hover:bg-neutral-900 hover:text-white flex items-center gap-2.5 transition-colors"
-                              >
-                                <Eye className="w-3.5 h-3.5 text-neutral-400" />
-                                View Order
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleArchiveOrder(order.id, !order.isArchived)}
-                                className="w-full px-3.5 py-2 text-xs text-neutral-200 hover:bg-neutral-900 hover:text-white flex items-center gap-2.5 transition-colors"
-                              >
-                                {order.isArchived ? (
-                                  <>
-                                    <RotateCcw className="w-3.5 h-3.5 text-emerald-400" />
-                                    Restore Order
-                                  </>
-                                ) : (
-                                  <>
-                                    <Archive className="w-3.5 h-3.5 text-amber-400" />
-                                    Archive Order
-                                  </>
-                                )}
-                              </button>
-
-                              <div className="border-t border-neutral-800/80 my-1" />
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setActiveMenuOrderId(null);
-                                  setDeleteModalOrder(order);
-                                }}
-                                className="w-full px-3.5 py-2 text-xs text-red-400 hover:bg-red-950/40 hover:text-red-300 flex items-center gap-2.5 transition-colors"
-                              >
-                                <Trash2 className="w-3.5 h-3.5 text-red-400" />
-                                Delete Order
-                              </button>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
+              ))}
             </tbody>
           </table>
-        </div>
-      </div>
+        </AdminTable>
+      )}
 
-      {/* Order Detail Modal / Flyout */}
-      {selectedOrder && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex justify-end">
-          <div className="w-full max-w-xl bg-neutral-900 border-l border-neutral-800 h-full overflow-y-auto p-6 sm:p-8 space-y-6 animate-slideLeft">
-            <div className="flex items-center justify-between pb-4 border-b border-neutral-800">
-              <div>
-                <span className="text-[10px] font-mono uppercase tracking-widest text-[#C9A45C]">
-                  Order Profile
-                </span>
-                <div className="flex items-center gap-2 mt-0.5">
-                  <h3 className="text-xl font-bold font-mono text-white">{selectedOrder.orderRef}</h3>
-                  {selectedOrder.isArchived && (
-                    <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-neutral-800 text-neutral-300 border border-neutral-700 font-bold">
-                      Archived
-                    </span>
-                  )}
-                  {selectedOrder.isTest ? (
-                    <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold">
-                      Test Order
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 font-bold">
-                      Live Customer
-                    </span>
-                  )}
-                </div>
+      <AdminPagination page={page} totalPages={totalPages} total={total} onPageChange={setPage} />
+
+      {/* Order Detail & Fulfilment Modal */}
+      <AdminModal
+        open={Boolean(selectedOrder)}
+        onClose={() => setSelectedOrder(null)}
+        title={selectedOrder ? `Order ${selectedOrder.orderRef}` : 'Order'}
+        subtitle={
+          selectedOrder
+            ? `Placed on ${new Date(selectedOrder.createdAt).toLocaleString('en-IN')} • ${selectedOrder.paymentMethod}`
+            : undefined
+        }
+        maxWidth="max-w-3xl"
+        footer={
+          selectedOrder && (
+            <div className="w-full flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleTestTagToggle(selectedOrder)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-neutral-300 text-xs text-neutral-700 hover:bg-neutral-100"
+                >
+                  <FlaskConical className="w-3.5 h-3.5" />
+                  {selectedOrder.isTest ? 'Unmark Test' : 'Mark as Test'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteOrder(selectedOrder)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-red-200 text-xs text-red-700 hover:bg-red-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete
+                </button>
               </div>
-              <button
-                onClick={() => setSelectedOrder(null)}
-                className="w-8 h-8 rounded-full bg-neutral-800 flex items-center justify-center text-neutral-400 hover:text-white"
-              >
-                &times;
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedOrder(null)}
+                  className="px-4 py-2 rounded-xl border border-neutral-300 text-xs font-medium text-[#0B0B0D]"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveClick}
+                  disabled={saving}
+                  className="px-4 py-2 rounded-xl bg-[#0B0B0D] text-[#FAF8F3] text-xs font-medium hover:bg-neutral-800 disabled:opacity-50"
+                >
+                  {saving ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
             </div>
-
-            {/* Archived Order Notice Banner */}
-            {selectedOrder.isArchived && (
-              <div className="p-3.5 rounded-xl bg-neutral-950 border border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                <div className="flex items-center gap-2 text-neutral-300">
-                  <Archive className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span>
-                    This order is <strong>Archived</strong>. It is hidden from active order views.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleArchiveOrder(selectedOrder.id, false)}
-                  className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 text-white rounded-lg text-xs font-mono uppercase tracking-wider flex items-center gap-1.5 self-start sm:self-auto shrink-0 transition-colors"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 text-emerald-400" />
-                  Restore to Active
-                </button>
-              </div>
-            )}
-
-            {/* Test vs Live Status Banner & Toggling */}
-            {selectedOrder.isTest ? (
-              <div className="p-3.5 rounded-xl bg-amber-950/30 border border-amber-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                <div className="flex items-center gap-2 text-amber-300">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>
-                    Identified as a <strong>Test Order</strong>.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleToggleTestTag(selectedOrder.id, false)}
-                  className="px-2.5 py-1 bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 rounded-lg text-[10px] font-mono uppercase text-neutral-300 hover:text-white self-start sm:self-auto shrink-0"
-                >
-                  Untag Test
-                </button>
-              </div>
-            ) : (
-              <div className="p-3.5 rounded-xl bg-neutral-950 border border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                <div className="flex items-center gap-2 text-emerald-400">
-                  <Shield className="w-4 h-4 shrink-0 text-emerald-400" />
-                  <span className="text-neutral-300">
-                    Live Customer Order. Payment &amp; delivery records preserved.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleToggleTestTag(selectedOrder.id, true)}
-                  className="px-2.5 py-1 bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 rounded-lg text-[10px] font-mono uppercase text-neutral-400 hover:text-amber-300 self-start sm:self-auto shrink-0"
-                  title="Tag order as test order if placed for verification"
-                >
-                  Tag as Test
-                </button>
-              </div>
-            )}
-
-            {/* Customer Details */}
-            <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800 space-y-2">
-              <h4 className="text-xs uppercase font-mono tracking-wider text-neutral-400">
-                Delivery Recipient
-              </h4>
-              <p className="text-sm font-bold text-white">{selectedOrder.customer.fullName}</p>
-              <div className="text-xs text-neutral-300 space-y-1">
-                <p>
-                  {selectedOrder.customer.houseFlat}, {selectedOrder.customer.streetLocality}
-                </p>
-                <p>
-                  {selectedOrder.customer.city}, {selectedOrder.customer.state} -{' '}
-                  {selectedOrder.customer.pinCode}
-                </p>
-                <p className="font-mono text-neutral-400 pt-1">
-                  Phone: +91 {selectedOrder.customer.mobile}
-                </p>
+          )
+        }
+      >
+        {selectedOrder && (
+          <div className="space-y-6 text-xs">
+            {/* Customer & Totals */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="p-4 rounded-xl bg-[#FAF8F3] border border-neutral-200 space-y-1">
+                <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[#8E6F32] mb-1.5">
+                  Customer &amp; Shipping Address
+                </h3>
+                <p className="font-semibold text-[#0B0B0D]">{selectedOrder.customer.fullName}</p>
+                <p className="text-neutral-600">{selectedOrder.customer.mobile}</p>
                 {selectedOrder.customer.email && (
-                  <p className="font-mono text-neutral-400">Email: {selectedOrder.customer.email}</p>
+                  <p className="text-neutral-600">{selectedOrder.customer.email}</p>
                 )}
+                <p className="text-neutral-700 pt-1">
+                  {selectedOrder.customer.houseFlat}, {selectedOrder.customer.streetLocality},{' '}
+                  {selectedOrder.customer.city}, {selectedOrder.customer.state} - {selectedOrder.customer.pinCode}
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#FAF8F3] border border-neutral-200 space-y-1.5">
+                <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[#8E6F32] mb-1.5">
+                  Order Financial Summary
+                </h3>
+                <div className="flex justify-between">
+                  <span className="text-neutral-600">Subtotal</span>
+                  <span className="font-mono">{formatINR(selectedOrder.subtotalPaise)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-neutral-600">Shipping</span>
+                  <span className="font-mono">{formatINR(selectedOrder.deliveryChargePaise)}</span>
+                </div>
+                <div className="flex justify-between font-semibold text-[#0B0B0D] pt-1.5 border-t border-neutral-200">
+                  <span>Total</span>
+                  <span className="font-mono">{formatINR(selectedOrder.totalPaise)}</span>
+                </div>
               </div>
             </div>
 
-            {/* Items Breakdown */}
-            <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800 space-y-3">
-              <h4 className="text-xs uppercase font-mono tracking-wider text-neutral-400">
-                Order Items ({selectedOrder.items.reduce((s, i) => s + i.quantity, 0)} Units)
-              </h4>
-              <div className="space-y-2">
-                {selectedOrder.items.map((item, idx) => (
-                  <div
-                    key={idx}
-                    className="flex justify-between items-center text-xs pb-2 border-b border-neutral-800/40 last:border-0 last:pb-0"
-                  >
+            {/* Line Items */}
+            <div className="border border-neutral-200 rounded-xl overflow-hidden">
+              <div className="px-4 py-2.5 bg-[#FAF8F3] border-b border-neutral-200 font-semibold text-[#0B0B0D]">
+                Order Items
+              </div>
+              <div className="divide-y divide-neutral-100">
+                {selectedOrder.items.map((item, i) => (
+                  <div key={i} className="px-4 py-2.5 flex items-center justify-between gap-3">
                     <div>
-                      <p className="font-semibold text-white">{item.name}</p>
-                      <p className="text-neutral-400 font-mono text-[11px]">
-                        SKU: {item.sku} &bull; Size: {item.size} &bull; Qty: {item.quantity}
+                      <p className="font-medium text-[#0B0B0D]">{item.name}</p>
+                      <p className="text-[11px] text-neutral-500">
+                        Size: {item.size} &bull; Color: {item.color} &bull; Qty: {item.quantity}
                       </p>
                     </div>
-                    <p className="font-mono font-bold text-white">{formatINR(item.totalPricePaise)}</p>
+                    <span className="font-mono font-medium">{formatINR(item.totalPricePaise)}</span>
                   </div>
                 ))}
               </div>
-              <div className="pt-2 border-t border-neutral-800 flex justify-between text-xs font-bold">
-                <span>Grand Total</span>
-                <span className="font-mono text-base">{formatINR(selectedOrder.totalPaise)}</span>
-              </div>
             </div>
 
-            {/* Status & Fulfillment Controls */}
-            <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800 space-y-4">
-              <h4 className="text-xs uppercase font-mono tracking-wider text-neutral-400">
-                Operations &amp; Dispatch Controls
-              </h4>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] font-mono uppercase text-neutral-400 mb-1">
-                    Fulfillment Status
-                  </label>
-                  <select
-                    value={editStatus}
-                    onChange={(e) => setEditStatus(e.target.value as FulfilmentStatus)}
-                    className="w-full bg-neutral-900 border border-neutral-700 rounded-lg p-2 text-xs text-white"
-                  >
-                    <option value="CONFIRMED">CONFIRMED</option>
-                    <option value="PROCESSING">PROCESSING</option>
-                    <option value="SHIPPED">SHIPPED</option>
-                    <option value="DELIVERED">DELIVERED</option>
-                    <option value="CANCELLED">CANCELLED</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-mono uppercase text-neutral-400 mb-1">
-                    Payment Status
-                  </label>
-                  <select
-                    value={editPaymentStatus}
-                    onChange={(e) => setEditPaymentStatus(e.target.value as PaymentStatus)}
-                    className="w-full bg-neutral-900 border border-neutral-700 rounded-lg p-2 text-xs text-white"
-                  >
-                    <option value="PENDING">PENDING</option>
-                    <option value="PAID">PAID</option>
-                    <option value="FAILED">FAILED</option>
-                    <option value="REFUNDED">REFUNDED</option>
-                  </select>
-                </div>
+            {/* Fulfilment & Tracking Controls */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-[10px] font-medium uppercase tracking-wider text-neutral-500 mb-1">
+                  Fulfilment Status
+                </label>
+                <select
+                  value={editStatus}
+                  onChange={(e) => setEditStatus(e.target.value as FulfilmentStatus)}
+                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-[#0B0B0D]"
+                >
+                  {allowedNextStatuses.map((st) => (
+                    <option key={st} value={st}>
+                      {FULFILMENT_STATUS_LABELS[st]} ({st})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>
-                <label className="block text-[10px] font-mono uppercase text-neutral-400 mb-1">
-                  Logistics Carrier Name
+                <label className="block text-[10px] font-medium uppercase tracking-wider text-neutral-500 mb-1">
+                  Payment Status
+                </label>
+                <select
+                  value={editPaymentStatus}
+                  onChange={(e) => setEditPaymentStatus(e.target.value as PaymentStatus)}
+                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-[#0B0B0D]"
+                >
+                  <option value="PENDING">PENDING</option>
+                  <option value="PAID">PAID</option>
+                  <option value="FAILED">FAILED</option>
+                  <option value="REFUNDED">REFUNDED</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-medium uppercase tracking-wider text-neutral-500 mb-1">
+                  Courier Partner
                 </label>
                 <input
                   type="text"
                   value={editCourier}
                   onChange={(e) => setEditCourier(e.target.value)}
-                  placeholder="e.g. BlueDart Express / Delhivery"
-                  className="w-full bg-neutral-900 border border-neutral-700 rounded-lg p-2 text-xs text-white placeholder-neutral-600"
+                  placeholder="e.g., BlueDart, Delhivery"
+                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-[#0B0B0D]"
                 />
               </div>
 
               <div>
-                <label className="block text-[10px] font-mono uppercase text-neutral-400 mb-1">
-                  Air Waybill / Tracking Number (AWB)
+                <label className="block text-[10px] font-medium uppercase tracking-wider text-neutral-500 mb-1">
+                  AWB / Tracking ID
                 </label>
                 <input
                   type="text"
                   value={editTrackingId}
                   onChange={(e) => setEditTrackingId(e.target.value)}
-                  placeholder="e.g. BD123456789IN"
-                  className="w-full bg-neutral-900 border border-neutral-700 rounded-lg p-2 text-xs text-white placeholder-neutral-600 font-mono"
+                  placeholder="e.g., BD123456789IN"
+                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-[#0B0B0D]"
                 />
               </div>
 
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-medium uppercase tracking-wider text-neutral-500 mb-1">
+                  Tracking URL (HTTP/HTTPS only)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    value={editTrackingUrl}
+                    onChange={(e) => setEditTrackingUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="flex-1 bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-[#0B0B0D]"
+                  />
+                  {editTrackingUrl && validateTrackingUrl(editTrackingUrl).valid && (
+                    <a
+                      href={editTrackingUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-neutral-200 text-xs hover:border-[#0B0B0D]"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </div>
+              </div>
+
               <div>
-                <label className="block text-[10px] font-mono uppercase text-neutral-400 mb-1">
-                  Tracking Portal URL
+                <label className="block text-[10px] font-medium uppercase tracking-wider text-neutral-500 mb-1">
+                  Dispatched At (Auto-set on Shipped)
                 </label>
                 <input
-                  type="url"
-                  value={editTrackingUrl}
-                  onChange={(e) => setEditTrackingUrl(e.target.value)}
-                  placeholder="https://www.bluedart.com/..."
-                  className="w-full bg-neutral-900 border border-neutral-700 rounded-lg p-2 text-xs text-white placeholder-neutral-600"
+                  type="datetime-local"
+                  value={editDispatchedAt}
+                  onChange={(e) => setEditDispatchedAt(e.target.value)}
+                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-[#0B0B0D]"
                 />
               </div>
 
               <div>
-                <label className="block text-[10px] font-mono uppercase text-neutral-400 mb-1">
-                  Internal Admin Notes
+                <label className="block text-[10px] font-medium uppercase tracking-wider text-neutral-500 mb-1">
+                  Delivered At (Auto-set on Delivered)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={editDeliveredAt}
+                  onChange={(e) => setEditDeliveredAt(e.target.value)}
+                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-[#0B0B0D]"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-medium uppercase tracking-wider text-[#8E6F32] mb-1">
+                  Customer-Facing Tracking Note (Visible on /track &amp; emails)
+                </label>
+                <textarea
+                  rows={2}
+                  value={editTrackingNote}
+                  onChange={(e) => setEditTrackingNote(e.target.value)}
+                  placeholder="Public shipment update for the customer..."
+                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-[#0B0B0D]"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-medium uppercase tracking-wider text-neutral-500 mb-1">
+                  Internal Admin Notes (Private — never exposed to customers)
                 </label>
                 <textarea
                   rows={2}
                   value={editNotes}
                   onChange={(e) => setEditNotes(e.target.value)}
-                  placeholder="Packing instructions or customer communication log..."
-                  className="w-full bg-neutral-900 border border-neutral-700 rounded-lg p-2 text-xs text-white placeholder-neutral-600"
+                  placeholder="Internal warehouse/support notes..."
+                  className="w-full bg-[#FAF8F3] border border-neutral-200 rounded-xl px-3 py-2 text-xs text-[#0B0B0D]"
                 />
               </div>
-
-              <div className="pt-2">
-                <button
-                  onClick={handleSaveOrder}
-                  disabled={saving}
-                  className="w-full py-2.5 bg-white text-black font-semibold text-xs uppercase tracking-widest rounded-lg hover:bg-neutral-200 transition-colors disabled:opacity-50"
-                >
-                  {saving ? 'Saving...' : 'Save Order Changes'}
-                </button>
-              </div>
             </div>
 
-            {/* Quick Actions (Archive / Restore / Delete) */}
-            <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800 space-y-3">
-              <h4 className="text-xs uppercase font-mono tracking-wider text-neutral-400">
-                Order History &amp; Actions
-              </h4>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleArchiveOrder(selectedOrder.id, !selectedOrder.isArchived)}
-                  className="flex-1 py-2 bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 rounded-lg text-xs font-mono uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
-                >
-                  {selectedOrder.isArchived ? (
-                    <>
-                      <RotateCcw className="w-3.5 h-3.5 text-emerald-400" />
-                      Restore Order
-                    </>
-                  ) : (
-                    <>
-                      <Archive className="w-3.5 h-3.5 text-amber-400" />
-                      Archive Order
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setDeleteModalOrder(selectedOrder)}
-                  className="flex-1 py-2 bg-red-950/60 hover:bg-red-900 border border-red-800 text-red-200 rounded-lg text-xs font-mono uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5 text-red-400" />
-                  Delete Order
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Confirmation Dialog: Delete or Archive Order */}
-      {deleteModalOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-[#0B0B0D] border border-neutral-800 rounded-2xl w-full max-w-lg p-6 space-y-6">
-            <div className="flex items-center gap-3 border-b border-neutral-800 pb-4">
-              <div className="w-10 h-10 rounded-xl bg-red-950/60 border border-red-800/60 flex items-center justify-center text-red-400 shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-lg font-bold text-white">
-                  Order Action: {deleteModalOrder.orderRef}
-                </h3>
-                <span className="text-[10px] font-mono uppercase text-neutral-400">
-                  Customer: {deleteModalOrder.customer.fullName}
-                </span>
-              </div>
-            </div>
-
-            {/* Order Summary Details */}
-            <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800 text-xs space-y-2.5">
-              <div className="grid grid-cols-2 gap-2 text-neutral-400 font-mono text-[11px]">
-                <div>
-                  <span className="text-neutral-500 uppercase block text-[9px]">Reference</span>
-                  <span className="text-white font-bold">{deleteModalOrder.orderRef}</span>
+            {/* Audit History */}
+            {(selectedOrder.statusHistory?.length || 0) > 0 && (
+              <div className="border border-neutral-200 rounded-xl overflow-hidden">
+                <div className="px-4 py-2.5 bg-[#FAF8F3] border-b border-neutral-200 font-semibold text-[#0B0B0D]">
+                  Order Status &amp; Audit History
                 </div>
-                <div>
-                  <span className="text-neutral-500 uppercase block text-[9px]">Customer Name</span>
-                  <span className="text-white font-bold">{deleteModalOrder.customer.fullName}</span>
+                <div className="divide-y divide-neutral-100 max-h-52 overflow-y-auto">
+                  {selectedOrder.statusHistory?.map((h) => (
+                    <div key={h.id} className="px-4 py-2.5 flex items-start justify-between gap-4">
+                      <div>
+                        <p className="font-medium text-[#0B0B0D]">
+                          {h.changeType}: {h.previousStatus ? `${h.previousStatus} -> ` : ''}
+                          {h.newStatus}
+                        </p>
+                        {h.trackingNote && <p className="text-[11px] text-[#8E6F32]">Customer: {h.trackingNote}</p>}
+                        {h.notes && <p className="text-[11px] text-neutral-500">Internal: {h.notes}</p>}
+                      </div>
+                      <span className="text-[10px] text-neutral-400 shrink-0">
+                        {new Date(h.createdAt).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  ))}
                 </div>
-                <div>
-                  <span className="text-neutral-500 uppercase block text-[9px]">Payment Status</span>
-                  <span
-                    className={`font-bold uppercase ${
-                      deleteModalOrder.paymentStatus === 'PAID'
-                        ? 'text-emerald-400'
-                        : 'text-amber-400'
-                    }`}
-                  >
-                    {deleteModalOrder.paymentStatus} ({deleteModalOrder.paymentMethod})
-                  </span>
-                </div>
-                <div>
-                  <span className="text-neutral-500 uppercase block text-[9px]">Total Amount</span>
-                  <span className="text-white font-bold">{formatINR(deleteModalOrder.totalPaise)}</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Explanation & Eligibility Notice */}
-            {deleteModalOrder.paymentStatus === 'PAID' ||
-            deleteModalOrder.paymentStatus === 'REFUNDED' ||
-            Boolean(deleteModalOrder.razorpayPaymentId) ? (
-              <div className="p-4 rounded-xl bg-amber-950/20 border border-amber-900/40 text-xs space-y-2">
-                <div className="flex items-center gap-2 text-amber-300 font-bold">
-                  <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400" />
-                  <span>Statutory Financial Audit Protection</span>
-                </div>
-                <p className="text-neutral-300 leading-relaxed text-[11px]">
-                  This order contains confirmed payment records (Payment Status:{' '}
-                  <strong className="text-white">{deleteModalOrder.paymentStatus}</strong>). Indian GST
-                  regulations, statutory accounting standards, and payment gateway rules mandate
-                  retaining all completed monetary transaction records. Permanent deletion is
-                  blocked to prevent data loss.
-                </p>
-                <p className="text-neutral-400 leading-relaxed text-[11px]">
-                  You can safely <strong className="text-white">Archive</strong> this order. Archiving
-                  removes it from active operational views while preserving all financial, tax, and
-                  customer records intact.
-                </p>
-              </div>
-            ) : !deleteModalOrder.isTest && deleteModalOrder.fulfilmentStatus !== 'CANCELLED' ? (
-              <div className="p-4 rounded-xl bg-amber-950/20 border border-amber-900/40 text-xs space-y-2">
-                <div className="flex items-center gap-2 text-amber-300 font-bold">
-                  <Shield className="w-4 h-4 shrink-0 text-amber-400" />
-                  <span>Active Customer Order Record</span>
-                </div>
-                <p className="text-neutral-300 leading-relaxed text-[11px]">
-                  This is an active customer order (Fulfillment Status:{' '}
-                  <strong className="text-white">{deleteModalOrder.fulfilmentStatus}</strong>).
-                  Customer order history and fulfillment records must be preserved for delivery proof
-                  and dispute defense. Permanent deletion cannot be performed on active customer
-                  orders.
-                </p>
-                <p className="text-neutral-400 leading-relaxed text-[11px]">
-                  Please use <strong className="text-white">Archive</strong> instead to safely hide this
-                  order from active lists.
-                </p>
-              </div>
-            ) : (
-              <div className="p-4 rounded-xl bg-red-950/20 border border-red-900/40 text-xs space-y-2">
-                <div className="flex items-center gap-2 text-red-300 font-bold">
-                  <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
-                  <span>Test / Unpaid Order Notice</span>
-                </div>
-                <p className="text-neutral-300 leading-relaxed text-[11px]">
-                  This order has no verified customer monetary liability. Permanent deletion will
-                  remove this record from the database. This action cannot be undone.
-                </p>
               </div>
             )}
-
-            {/* Action Buttons */}
-            <div className="flex flex-col sm:flex-row items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setDeleteModalOrder(null)}
-                disabled={deletingOrder}
-                className="w-full sm:w-auto px-4 py-2 bg-neutral-900 border border-neutral-800 rounded-xl text-xs uppercase tracking-wider text-neutral-400 hover:text-white transition-colors"
-              >
-                Cancel
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleArchiveOrder(deleteModalOrder.id, true)}
-                disabled={deletingOrder}
-                className="w-full sm:w-auto px-4 py-2 bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl text-xs font-mono uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <Archive className="w-3.5 h-3.5 text-amber-400" />
-                Archive Order (Safe)
-              </button>
-
-              {/* Only show permanent delete button if not a paid or active live customer order */}
-              {!(
-                deleteModalOrder.paymentStatus === 'PAID' ||
-                deleteModalOrder.paymentStatus === 'REFUNDED' ||
-                Boolean(deleteModalOrder.razorpayPaymentId) ||
-                (!deleteModalOrder.isTest && deleteModalOrder.fulfilmentStatus !== 'CANCELLED')
-              ) && (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteOrder(deleteModalOrder.id, true)}
-                  disabled={deletingOrder}
-                  className="w-full sm:w-auto px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-xl text-xs font-mono uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  {deletingOrder ? 'Deleting...' : 'Permanently Delete'}
-                </button>
-              )}
-            </div>
           </div>
-        </div>
+        )}
+      </AdminModal>
+
+      {/* Tax Invoice Modal */}
+      {invoiceOrder && (
+        <TaxInvoiceModal isOpen={Boolean(invoiceOrder)} order={invoiceOrder} onClose={() => setInvoiceOrder(null)} />
       )}
+
+      {/* Confirmation Dialog */}
+      <AdminConfirmDialog
+        open={Boolean(confirmAction)}
+        onClose={() => setConfirmAction(null)}
+        onConfirm={async () => {
+          if (!confirmAction) return;
+          setConfirmBusy(true);
+          try {
+            await confirmAction.onConfirm();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmAction(null);
+          }
+        }}
+        title={confirmAction?.title || 'Confirm Action'}
+        message={confirmAction?.message || ''}
+        confirmLabel={confirmAction?.confirmLabel}
+        destructive={confirmAction?.destructive}
+        loading={confirmBusy}
+      />
     </div>
   );
 }

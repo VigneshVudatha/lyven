@@ -18,6 +18,7 @@ import {
 import type { Product, ProductVariant, Size } from '@/types';
 import { useCartStore } from '@/lib/cart/store';
 import { formatPriceINR } from '@/lib/utils';
+import { isCustomerAuthenticated, savePendingAuthAction } from '@/lib/auth/customer-auth';
 import ProductCard from '@/components/products/ProductCard';
 
 interface ProductDetailClientProps {
@@ -61,7 +62,7 @@ export default function ProductDetailClient({
   const handleAddToCart = () => {
     if (!selectedSize || !selectedVariant) return;
 
-    addItem({
+    const itemPayload = {
       productId: product.id,
       variantId: selectedVariant.variantId,
       sku: selectedVariant.sku,
@@ -72,8 +73,20 @@ export default function ProductDetailClient({
       color: selectedVariant.color,
       image: primaryImageUrl,
       quantity,
-    });
+    };
 
+    if (!isCustomerAuthenticated()) {
+      const returnUrl = `/products/${product.slug}`;
+      savePendingAuthAction({
+        type: 'ADD_TO_CART',
+        returnUrl,
+        item: itemPayload,
+      });
+      router.push(`/account?redirect=${encodeURIComponent(returnUrl)}`);
+      return;
+    }
+
+    addItem(itemPayload);
     setAddedToCart(true);
     setTimeout(() => setAddedToCart(false), 2000);
   };
@@ -81,7 +94,7 @@ export default function ProductDetailClient({
   const handleBuyNow = () => {
     if (!selectedSize || !selectedVariant) return;
 
-    addItem({
+    const itemPayload = {
       productId: product.id,
       variantId: selectedVariant.variantId,
       sku: selectedVariant.sku,
@@ -92,8 +105,20 @@ export default function ProductDetailClient({
       color: selectedVariant.color,
       image: primaryImageUrl,
       quantity,
-    });
+    };
 
+    if (!isCustomerAuthenticated()) {
+      const returnUrl = `/products/${product.slug}`;
+      savePendingAuthAction({
+        type: 'BUY_NOW',
+        returnUrl,
+        item: itemPayload,
+      });
+      router.push(`/account?redirect=${encodeURIComponent('/checkout')}`);
+      return;
+    }
+
+    addItem(itemPayload);
     router.push('/checkout');
   };
 

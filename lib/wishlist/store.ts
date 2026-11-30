@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { Product } from '@/types';
+import { isCustomerAuthenticated } from '@/lib/auth/customer-auth';
 
 export interface WishlistItem {
   id: string;
@@ -31,6 +32,7 @@ export const useWishlistStore = create<WishlistStore>()(
       items: [],
 
       addItem: (product: Product) => {
+        if (!isCustomerAuthenticated()) return;
         set((state) => {
           if (state.items.some((item) => item.id === product.id)) {
             return state;
@@ -56,6 +58,7 @@ export const useWishlistStore = create<WishlistStore>()(
       },
 
       toggleItem: (product: Product) => {
+        if (!isCustomerAuthenticated()) return;
         const { isInWishlist, addItem, removeItem } = get();
         if (isInWishlist(product.id)) {
           removeItem(product.id);

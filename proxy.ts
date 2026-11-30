@@ -1,7 +1,31 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import { COOKIE_NAME, verifyAdminToken } from '@/lib/admin/auth';
 
 export async function proxy(request: NextRequest) {
+  const { pathname } = request.nextUrl;
+
+  // Server-side guard for /admin/* pages (except /admin/login)
+  if (pathname.startsWith('/admin')) {
+    const token = request.cookies.get(COOKIE_NAME)?.value;
+    const isAdminAuthed = token ? verifyAdminToken(token) : false;
+
+    if (pathname === '/admin/login') {
+      if (isAdminAuthed) {
+        return NextResponse.redirect(new URL('/admin', request.url));
+      }
+      return NextResponse.next();
+    }
+
+    if (!isAdminAuthed) {
+      const loginUrl = new URL('/admin/login', request.url);
+      loginUrl.searchParams.set('next', pathname);
+      return NextResponse.redirect(loginUrl);
+    }
+
+    return NextResponse.next();
+  }
+
   let response = NextResponse.next({
     request: {
       headers: request.headers,
@@ -33,7 +57,16 @@ export async function proxy(request: NextRequest) {
   });
 
   // Refresh auth session so it persists across navigation and page refreshes
-  await supabase.auth.getUser();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  // Server-side customer auth guard for /checkout
+  if (pathname.startsWith('/checkout') && !user) {
+    const loginUrl = new URL('/account', request.url);
+    loginUrl.searchParams.set('redirect', '/checkout');
+    return NextResponse.redirect(loginUrl);
+  }
 
   return response;
 }

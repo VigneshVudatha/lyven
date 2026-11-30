@@ -72,15 +72,15 @@ export default function MyOrdersPage() {
         </span>
       );
     }
-    if (s === 'SHIPPED') {
+    if (s === 'SHIPPED' || s === 'OUT_FOR_DELIVERY') {
       return (
         <span className="inline-flex items-center gap-1 text-[10px] sm:text-xs font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-blue-100 text-blue-800">
           <Truck className="w-3 h-3" />
-          <span>In Transit</span>
+          <span>{s === 'OUT_FOR_DELIVERY' ? 'Out for Delivery' : 'In Transit'}</span>
         </span>
       );
     }
-    if (s === 'CANCELLED') {
+    if (s === 'CANCELLED' || s === 'FAILED_DELIVERY' || s === 'RETURNED') {
       return (
         <span className="inline-flex items-center gap-1 text-[10px] sm:text-xs font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-red-100 text-red-800">
           <span>Cancelled</span>

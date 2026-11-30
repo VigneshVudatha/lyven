@@ -10,6 +10,7 @@ import {
   checkRateLimit,
   createRateLimitErrorResponse,
 } from '@/lib/security/rate-limit';
+import { recordAdminAuditLog } from '@/lib/db/repository';
 
 export async function POST(req: NextRequest) {
   try {
@@ -55,6 +56,12 @@ export async function POST(req: NextRequest) {
     }
 
     const token = generateAdminToken();
+    await recordAdminAuditLog({
+      actionType: 'ADMIN_LOGIN',
+      entityType: 'SESSION',
+      adminId: 'admin',
+      metadata: { ip: clientIp },
+    });
     const response = NextResponse.json({
       success: true,
       message: 'Admin authentication successful',
